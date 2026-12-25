@@ -13,7 +13,7 @@ import {
   urlButton, callbackButton, inlineKeyboard, inlineButton, footer, divider,
 } from './rich.js';
 import {
-  sendRich, sendHtml, sendDm, sendDmRich, pinMessage, unpinMessage, reactJoin,
+  sendRich, sendHtml, sendDm, sendDmRich, sendEphemeralRich, pinMessage, unpinMessage, reactJoin,
   editJoinMessage, getMe,
 } from './telegram.js';
 import { pickQuestion, pickImposter } from './questions.js';
@@ -589,7 +589,7 @@ export async function endAnswer(input) {
       heading(`Round ${game.currentRound} answers`, 2),
       paragraph([spoiler('Crew question: '), game.question]),
       table(rows, 'Answers'),
-      footer('Vote in my DM. You have 90 seconds.'),
+      footer('Vote privately in this group. You have 90 seconds.'),
     ], {
       fallback_text: `<b>The question was</b>\n<blockquote>${escapeHtml(game.question)}</blockquote>\nAnswers are in.`,
     });
@@ -607,7 +607,7 @@ export async function endAnswer(input) {
       const kb = choiceRows.map((row) => row.map((p) =>
         inlineButton(p.firstName, votePayload(p.userId), { style: 'primary' }),
       ));
-      await sendDmRich(voter.userId, [
+      await sendEphemeralRich(game.chatId, voter.userId, [
         heading("Who's the imposter?", 3),
         paragraph('Pick wisely.'),
         ...choiceRows.map((row) => buttons(row.map((p) =>
@@ -615,8 +615,7 @@ export async function endAnswer(input) {
         ))),
       ], {
         fallback_text: "<b>Who's the imposter?</b>\n\nPick wisely.",
-        reply_markup: inlineKeyboard(kb),
-        message_effect_id: EFFECTS.fire,
+        fallback_reply_markup: inlineKeyboard(kb),
       });
     }
 

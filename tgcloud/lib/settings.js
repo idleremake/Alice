@@ -3,7 +3,7 @@ import { kv } from 'sdk';
 
 /**
  * Apply bot-wide settings once per deploy generation.
- * Privacy mode stays on: answers and votes happen in DM.
+ * Privacy mode stays on: answers happen in DM; votes happen privately in the group via ephemeral messages.
  */
 export async function applyBotSettings() {
   await api.setMySettings({

@@ -1,6 +1,6 @@
 import { api } from 'sdk';
 import { castVote } from '../lib/engine.js';
-import { sendRich, sendHtml } from '../lib/telegram.js';
+import { sendRich } from '../lib/telegram.js';
 import { helpBlocks, HELP_FALLBACK } from '../lib/commands.js';
 
 export default async function (query) {
@@ -41,15 +41,26 @@ export default async function (query) {
     if (result.ok) {
       await api.answerCallbackQuery({ callback_query_id: query.id });
       const name = result.target?.firstName || 'that player';
+      const confirm = `Voted for <b>${name}</b>. Hope you're right.`;
       try {
-        await api.editMessageText({
-          chat_id: query.message.chat.id,
-          message_id: query.message.message_id,
-          text: `Voted for <b>${name}</b>. Hope you're right.`,
-          parse_mode: 'HTML',
-        });
+        if (query.message?.ephemeral_message_id) {
+          await api.editEphemeralMessageText({
+            chat_id: query.message.chat.id,
+            receiver_user_id: query.from.id,
+            ephemeral_message_id: query.message.ephemeral_message_id,
+            text: confirm,
+            parse_mode: 'HTML',
+          });
+        } else if (query.message) {
+          await api.editMessageText({
+            chat_id: query.message.chat.id,
+            message_id: query.message.message_id,
+            text: confirm,
+            parse_mode: 'HTML',
+          });
+        }
       } catch {
-        await sendHtml(query.from.id, `Voted for <b>${name}</b>. Hope you're right.`);
+        // Vote is already recorded and the callback is answered.
       }
       return;
     }
