@@ -1,0 +1,11 @@
+{
+  // Alice V2 — Telegram Serverless project.
+  // Schedules are the full set: removing this block would leave deployed
+  // schedules unmanaged, so keep it even if you only change cron times.
+  "schedules": {
+    // Catch games whose delayed tasks were lost or ran too late.
+    "phase-watchdog": { "task": "phaseWatchdog", "cron": "* * * * *" },
+    // End abandoned games and sweep orphaned membership rows.
+    "stale-cleanup": { "task": "cleanupStale", "cron": "*/15 * * * *" }
+  }
+}
