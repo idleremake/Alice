@@ -2,6 +2,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   resetMock, getQueuedTasks, findCalls, setChatMember, getApiCalls, blockRichDm, failApi,
+  BotApiError,
 } from './mock-sdk.js';
 import { clock } from '../tgcloud/lib/clock.js';
 import { db } from './mock-sdk.js';
@@ -435,6 +436,34 @@ describe('commands', () => {
     await dispatchMessage(groupMessage(HOST, '/leaderboard global'));
     await dispatchMessage(dm(HOST, '/help'));
     await dispatchMessage(dm(HOST, '/start'));
+  });
+
+  it('sends /start rich buttons without a duplicate reply_markup keyboard', async () => {
+    await dispatchMessage(dm(HOST, '/start'));
+    const rich = findCalls('sendRichMessage').find((c) =>
+      (c.params?.rich_message?.blocks || []).some((b) => b.type === 'buttons'),
+    );
+    assert.ok(rich, 'expected a rich /start message with buttons');
+    assert.equal(rich.params.reply_markup, undefined);
+    assert.equal(rich.params.fallback_reply_markup, undefined);
+    const buttonBlock = rich.params.rich_message.blocks.find((b) => b.type === 'buttons');
+    assert.equal(buttonBlock.buttons[0].callback_data, 'show_help');
+    assert.equal(buttonBlock.buttons[1].text, 'Any Issues?');
+  });
+
+  it('keeps /start buttons on the HTML fallback when sendRichMessage fails', async () => {
+    failApi('sendRichMessage', {
+      times: 1,
+      error: new BotApiError('rich messages unavailable', { code: 400, method: 'sendRichMessage' }),
+    });
+    await dispatchMessage(dm(HOST, '/start'));
+    const html = findCalls('sendMessage').find((c) =>
+      String(c.params?.text || '').includes("I'm <b>Alice</b>"),
+    );
+    assert.ok(html, 'expected HTML fallback for /start');
+    assert.ok(html.params.reply_markup?.inline_keyboard);
+    assert.equal(html.params.reply_markup.inline_keyboard[0][0].callback_data, 'show_help');
+    assert.equal(html.params.reply_markup.inline_keyboard[0][1].text, 'Any Issues?');
   });
 });
 

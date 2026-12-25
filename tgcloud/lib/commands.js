@@ -133,7 +133,7 @@ export async function handleStart(message) {
     ]),
   ], {
     fallback_text: `Hey <b>${name}</b>\n\nI'm <b>Alice</b>. Add me to a group and use /startgame.`,
-    reply_markup: inlineKeyboard([[
+    fallback_reply_markup: inlineKeyboard([[
       inlineButton('Help & Rules?', 'show_help', { style: 'primary' }),
       { text: 'Any Issues?', url: ISSUES_LINK },
     ]]),
