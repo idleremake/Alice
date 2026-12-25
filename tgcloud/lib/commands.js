@@ -391,7 +391,15 @@ export async function handleAddSudo(message, args) {
     await replyError(message, 'Usage: /addsudo <user_id>');
     return;
   }
-  await db.insert(sudoUsers).values({ userId: id, addedAt: clock.now() }).run();
+  const existing = await db.select().from(sudoUsers).where(eq(sudoUsers.userId, id)).get();
+  await db.insert(sudoUsers)
+    .values({ userId: id, addedAt: clock.now() })
+    .onConflictDoNothing()
+    .run();
+  if (existing) {
+    await sendHtml(message.chat.id, `User ${id} is already sudo.`);
+    return;
+  }
   await sendHtml(message.chat.id, `Added sudo user ${id}.`);
 }
 

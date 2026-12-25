@@ -1,14 +1,15 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  resetMock, getQueuedTasks, findCalls, setChatMember, getApiCalls,
+  resetMock, getQueuedTasks, findCalls, setChatMember, getApiCalls, blockRichDm, failApi,
 } from './mock-sdk.js';
 import { clock } from '../tgcloud/lib/clock.js';
 import { db } from './mock-sdk.js';
-import { sudoUsers, games, answers, votes } from '../tgcloud/schema.js';
+import { sudoUsers, games, answers, votes, roundResults, players } from '../tgcloud/schema.js';
 import {
   createGame, joinGame, extendJoin, forceStart, endGame, endJoin, endAnswer, endVote,
-  submitAnswer, castVote, nextRound, leaveGame, getGameById, getActiveGameByChat,
+  submitAnswer, castVote, nextRound, leaveGame, kickPlayer, getGameById, getActiveGameByChat,
+  listActivePlayers,
 } from '../tgcloud/lib/engine.js';
 import { dispatchMessage } from '../tgcloud/lib/commands.js';
 import handleCallback from '../tgcloud/handlers/callback_query.js';
@@ -180,6 +181,7 @@ describe('phase transitions', () => {
         gameId: game.gameId,
         voterId: user.id,
         targetId: user.id === voteFor ? current.imposterId : voteFor,
+        round: 1,
       });
       assert.equal(voted.ok, true, `vote ${user.first_name} ${voted.error || ''}`);
     }
@@ -216,6 +218,7 @@ describe('phase transitions', () => {
         gameId: game.gameId,
         voterId: user.id,
         targetId: user.id === target ? P3.id : target,
+        round: 1,
       });
     }
     current = await getGameById(game.gameId);
@@ -320,19 +323,19 @@ describe('answers and votes', () => {
     current = await getGameById(game.gameId);
     assert.equal(current.state, STATES.VOTING);
 
-    assert.equal((await castVote({ gameId: game.gameId, voterId: HOST.id, targetId: HOST.id })).error, 'self');
-    assert.equal((await castVote({ gameId: game.gameId, voterId: P3.id, targetId: HOST.id })).error, 'no_answer');
-    assert.equal((await castVote({ gameId: game.gameId, voterId: HOST.id, targetId: 555 })).error, 'invalid_target');
-    assert.equal((await castVote({ gameId: game.gameId, voterId: STRANGER.id, targetId: HOST.id })).error, 'not_in');
+    assert.equal((await castVote({ gameId: game.gameId, voterId: HOST.id, targetId: HOST.id, round: 1 })).error, 'self');
+    assert.equal((await castVote({ gameId: game.gameId, voterId: P3.id, targetId: HOST.id, round: 1 })).error, 'no_answer');
+    assert.equal((await castVote({ gameId: game.gameId, voterId: HOST.id, targetId: 555, round: 1 })).error, 'invalid_target');
+    assert.equal((await castVote({ gameId: game.gameId, voterId: STRANGER.id, targetId: HOST.id, round: 1 })).error, 'not_in');
 
-    const first = await castVote({ gameId: game.gameId, voterId: HOST.id, targetId: P2.id });
+    const first = await castVote({ gameId: game.gameId, voterId: HOST.id, targetId: P2.id, round: 1 });
     assert.equal(first.ok, true);
-    assert.equal((await castVote({ gameId: game.gameId, voterId: HOST.id, targetId: P3.id })).error, 'already');
+    assert.equal((await castVote({ gameId: game.gameId, voterId: HOST.id, targetId: P3.id, round: 1 })).error, 'already');
 
     await handleCallback({
       id: 'cb1',
       from: P2,
-      data: `vote:${game.gameId}:${HOST.id}`,
+      data: `vote:${game.gameId}:1:${HOST.id}`,
       message: { message_id: 9, chat: { id: P2.id } },
     });
     const stored = await db.select().from(votes).all();
@@ -393,7 +396,7 @@ describe('no-repeat questions and imposters', () => {
     const target = current.imposterId === HOST.id ? P2.id : HOST.id;
     for (const user of [HOST, P2, P3]) {
       await castVote({
-        gameId: game.gameId, voterId: user.id, targetId: user.id === target ? P3.id : target,
+        gameId: game.gameId, voterId: user.id, targetId: user.id === target ? P3.id : target, round: 1,
       });
     }
     current = await getGameById(game.gameId);
@@ -439,3 +442,284 @@ async function getActiveGameByUserSafe(userId) {
   const { getActiveGameByUser } = await import('../tgcloud/lib/store.js');
   return getActiveGameByUser(userId);
 }
+
+async function fillLobbyUsers(game, users) {
+  for (const user of users) {
+    const joined = await joinGame({ gameId: game.gameId, user });
+    assert.equal(joined.ok, true, `join ${user.first_name}`);
+  }
+}
+
+async function startVoting(game, users) {
+  await startRound(game);
+  for (const user of users) {
+    const ans = await submitAnswer({ userId: user.id, text: `${user.first_name} answer` });
+    assert.equal(ans.ok, true, `answer ${user.first_name}`);
+  }
+  const current = await getGameById(game.gameId);
+  await endAnswer({
+    gameId: game.gameId,
+    token: current.phaseToken,
+    round: current.currentRound,
+    endsAt: current.phaseEndsAt,
+    early: true,
+  });
+  return getGameById(game.gameId);
+}
+
+function richVoteButtons(call) {
+  const blocks = call.params?.rich_message?.blocks || [];
+  return blocks.filter((b) => b.type === 'buttons');
+}
+
+describe('bug fixes', () => {
+  it('retries endVote after a posting failure instead of locking the round', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    const voting = await startVoting(game, [HOST, P2, P3]);
+    assert.equal(voting.state, STATES.VOTING);
+
+    const deferred = await endVote({
+      gameId: game.gameId,
+      token: voting.phaseToken,
+      round: 1,
+      endsAt: voting.phaseEndsAt,
+    });
+    assert.equal(deferred.deferred, true);
+    assert.equal((await getGameById(game.gameId)).state, STATES.VOTING);
+
+    failApi('sendRichMessage', { times: 1, error: new Error('post failed') });
+    await assert.rejects(() => endVote({
+      gameId: game.gameId,
+      token: voting.phaseToken,
+      round: 1,
+      endsAt: voting.phaseEndsAt,
+      early: true,
+    }));
+    assert.equal((await getGameById(game.gameId)).state, STATES.VOTING);
+
+    const retry = await endVote({
+      gameId: game.gameId,
+      token: voting.phaseToken,
+      round: 1,
+      endsAt: voting.phaseEndsAt,
+      early: true,
+    });
+    assert.equal(retry.ended, true);
+    assert.equal((await getGameById(game.gameId)).state, STATES.ENDED);
+  });
+
+  it('rejects vote buttons from a previous round', async () => {
+    const game = await lobby(2);
+    await fillLobby(game);
+    let current = await startVoting(game, [HOST, P2, P3]);
+    const target = current.imposterId === HOST.id ? P2.id : HOST.id;
+    for (const user of [HOST, P2, P3]) {
+      await castVote({
+        gameId: game.gameId,
+        voterId: user.id,
+        targetId: user.id === target ? P3.id : target,
+        round: 1,
+      });
+    }
+    current = await getGameById(game.gameId);
+    await endVote({
+      gameId: game.gameId, token: current.phaseToken, round: 1, early: true, endsAt: current.phaseEndsAt,
+    });
+    current = await getGameById(game.gameId);
+    await nextRound({ gameId: game.gameId, token: current.phaseToken });
+    for (const user of [HOST, P2, P3]) {
+      await submitAnswer({ userId: user.id, text: 'round two' });
+    }
+    current = await getGameById(game.gameId);
+    await endAnswer({
+      gameId: game.gameId,
+      token: current.phaseToken,
+      round: 2,
+      endsAt: current.phaseEndsAt,
+      early: true,
+    });
+    current = await getGameById(game.gameId);
+    assert.equal(current.currentRound, 2);
+    assert.equal(current.state, STATES.VOTING);
+
+    const stale = await castVote({
+      gameId: game.gameId, voterId: HOST.id, targetId: P2.id, round: 1,
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error, 'stale');
+
+    await handleCallback({
+      id: 'cb-old',
+      from: HOST,
+      data: `vote:${game.gameId}:1:${P2.id}`,
+      message: { message_id: 11, chat: { id: HOST.id } },
+    });
+    await handleCallback({
+      id: 'cb-legacy',
+      from: P2,
+      data: `vote:${game.gameId}:${HOST.id}`,
+      message: { message_id: 12, chat: { id: P2.id } },
+    });
+    const stored = await db.select().from(votes).all();
+    assert.equal(stored.filter((v) => v.round === 2).length, 0);
+
+    const fresh = await castVote({
+      gameId: game.gameId, voterId: HOST.id, targetId: P2.id, round: 2,
+    });
+    assert.equal(fresh.ok, true);
+  });
+
+  it('ends the game when a mid-round leave drops the roster below 3', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    await startRound(game);
+    const left = await leaveGame({ userId: P3.id, chatId: CHAT });
+    assert.equal(left.ok, true);
+    const current = await getGameById(game.gameId);
+    assert.equal(current.state, STATES.ENDED);
+    assert.ok(findCalls('unpinChatMessage').length >= 1);
+    assert.equal(await getActiveGameByChat(CHAT), null);
+    const texts = findCalls('sendMessage').map((c) => c.params.text).join('\n');
+    assert.match(texts, /Not enough players left/);
+  });
+
+  it('cancels the round without an imposter win when the imposter leaves or is kicked', async () => {
+    const extra = { id: 15, first_name: 'Eve' };
+    const game = await lobby(2);
+    await fillLobbyUsers(game, [HOST, P2, P3, P4, extra]);
+    await startRound(game);
+    let current = await getGameById(game.gameId);
+    const imposterId = current.imposterId;
+    const left = await leaveGame({ userId: imposterId, chatId: CHAT });
+    assert.equal(left.roundAborted, true);
+    current = await getGameById(game.gameId);
+    assert.equal(current.state, STATES.BETWEEN_ROUNDS);
+    const results = await db.select().from(roundResults).all();
+    assert.equal(results.length, 1);
+    assert.equal(results[0].caught, true);
+    const texts = findCalls('sendMessage').map((c) => c.params.text).join('\n');
+    assert.match(texts, /imposter and left/);
+    assert.equal((await listActivePlayers(game.gameId)).length, 4);
+
+    await nextRound({ gameId: game.gameId, token: current.phaseToken });
+    current = await getGameById(game.gameId);
+    assert.equal(current.state, STATES.ANSWERING);
+    assert.equal(current.currentRound, 2);
+    const kicked = await kickPlayer({
+      chatId: CHAT,
+      actorId: HOST.id,
+      targetId: current.imposterId,
+      canManage: true,
+    });
+    assert.equal(kicked.roundAborted, true);
+    current = await getGameById(game.gameId);
+    assert.equal(current.state, STATES.ENDED);
+    const after = await db.select().from(roundResults).all();
+    assert.equal(after.length, 2);
+    assert.equal(after.every((r) => r.caught), true);
+  });
+
+  it('splits rich vote buttons across rows of up to 8 for large groups', async () => {
+    const extras = Array.from({ length: 7 }, (_, i) => ({
+      id: 21 + i,
+      first_name: `P${21 + i}`,
+    }));
+    const users = [HOST, P2, P3, ...extras];
+    assert.equal(users.length, 10);
+    const game = await lobby(1);
+    await fillLobbyUsers(game, users);
+    await startVoting(game, users);
+
+    const voteCalls = findCalls('sendRichMessage').filter((c) =>
+      users.some((u) => u.id === c.params.chat_id)
+      && (c.params.rich_message?.blocks || []).some((b) => String(b.text || '').includes("Who's the imposter")),
+    );
+    assert.equal(voteCalls.length, 10);
+    for (const call of voteCalls) {
+      const rows = richVoteButtons(call);
+      assert.ok(rows.length >= 2, 'expected more than one rich button row');
+      const labels = rows.flatMap((row) => row.buttons.map((b) => b.callback_data));
+      assert.equal(labels.length, 9);
+      assert.ok(rows.every((row) => row.buttons.length <= 8));
+      assert.ok(labels.every((data) => data.startsWith(`vote:${game.gameId}:1:`)));
+    }
+  });
+
+  it('drops a player whose question DM fails and re-picks the imposter when needed', async () => {
+    const game = await lobby(1);
+    await fillLobbyUsers(game, [HOST, P2, P3, P4]);
+    const originalRandom = Math.random;
+    Math.random = () => 0;
+    try {
+      blockRichDm(HOST.id);
+      await startRound(game);
+    } finally {
+      Math.random = originalRandom;
+    }
+    const current = await getGameById(game.gameId);
+    assert.equal(current.state, STATES.ANSWERING);
+    const roster = await listActivePlayers(game.gameId);
+    assert.equal(roster.length, 3);
+    assert.equal(roster.some((p) => p.userId === HOST.id), false);
+    assert.notEqual(current.imposterId, HOST.id);
+    assert.ok(roster.some((p) => p.userId === current.imposterId));
+    const hostPlayer = await db.select().from(players).all();
+    assert.equal(hostPlayer.find((p) => p.userId === HOST.id).active, false);
+  });
+
+  it('ends cleanly when a failed question DM leaves fewer than 3 players', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    blockRichDm(P3.id);
+    await startRound(game);
+    const current = await getGameById(game.gameId);
+    assert.equal(current.state, STATES.ENDED);
+    assert.ok(findCalls('unpinChatMessage').length >= 1);
+    assert.equal((await listActivePlayers(game.gameId)).length, 2);
+  });
+
+  it('handles duplicate /addsudo without throwing', async () => {
+    await db.insert(sudoUsers).values({ userId: HOST.id, addedAt: now }).run();
+    await dispatchMessage(groupMessage(HOST, '/addsudo 42'));
+    await dispatchMessage(groupMessage(HOST, '/addsudo 42'));
+    const rows = await db.select().from(sudoUsers).all();
+    assert.equal(rows.filter((r) => r.userId === 42).length, 1);
+    const texts = findCalls('sendMessage').map((c) => c.params.text);
+    assert.ok(texts.some((t) => t.includes('Added sudo user 42')));
+    assert.ok(texts.some((t) => t.includes('already sudo')));
+  });
+
+  it('does not increment the round twice when nextRound is retried', async () => {
+    const game = await lobby(2);
+    await fillLobby(game);
+    let current = await startVoting(game, [HOST, P2, P3]);
+    const target = current.imposterId === HOST.id ? P2.id : HOST.id;
+    for (const user of [HOST, P2, P3]) {
+      await castVote({
+        gameId: game.gameId,
+        voterId: user.id,
+        targetId: user.id === target ? P3.id : target,
+        round: 1,
+      });
+    }
+    current = await getGameById(game.gameId);
+    await endVote({
+      gameId: game.gameId, token: current.phaseToken, round: 1, early: true, endsAt: current.phaseEndsAt,
+    });
+    current = await getGameById(game.gameId);
+    assert.equal(current.state, STATES.BETWEEN_ROUNDS);
+    const token = current.phaseToken;
+    const first = await nextRound({ gameId: game.gameId, token });
+    const second = await nextRound({ gameId: game.gameId, token });
+    current = await getGameById(game.gameId);
+    assert.equal(first.ok, true);
+    assert.equal(second.skipped, true);
+    assert.equal(current.currentRound, 2);
+    assert.equal(current.state, STATES.ANSWERING);
+
+    const watchdogRetry = await nextRound({ gameId: game.gameId, token: current.phaseToken });
+    assert.equal(watchdogRetry.skipped, true);
+    assert.equal((await getGameById(game.gameId)).currentRound, 2);
+  });
+});

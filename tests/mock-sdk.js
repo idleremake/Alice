@@ -110,6 +110,9 @@ const kvStore = new Map();
 let messageSeq = 100;
 const chatMembers = new Map();
 const dmBlocked = new Set();
+const richDmBlocked = new Set();
+const dmSendCount = new Map();
+const apiFailures = new Map();
 
 function registerTable(t) {
   if (!tables.has(t.name)) {
@@ -341,10 +344,26 @@ export const api = new Proxy({}, {
     }
     return async (params = {}) => {
       record(method, params);
+      if (apiFailures.has(method)) {
+        const fail = apiFailures.get(method);
+        if (fail.remaining > 0) {
+          fail.remaining -= 1;
+          throw fail.error;
+        }
+      }
       if ((method === 'sendMessage' || method === 'sendRichMessage') && dmBlocked.has(params.chat_id)) {
         throw new BotApiError('Forbidden: bot was blocked by the user', { code: 403, method });
       }
+      if (method === 'sendRichMessage' && richDmBlocked.has(params.chat_id)) {
+        throw new BotApiError('Forbidden: bot was blocked by the user', { code: 403, method });
+      }
+      if (method === 'sendMessage' && richDmBlocked.has(params.chat_id) && (dmSendCount.get(params.chat_id) || 0) >= 1) {
+        throw new BotApiError('Forbidden: bot was blocked by the user', { code: 403, method });
+      }
       if (method === 'sendMessage' || method === 'sendRichMessage') {
+        if (method === 'sendMessage') {
+          dmSendCount.set(params.chat_id, (dmSendCount.get(params.chat_id) || 0) + 1);
+        }
         messageSeq += 1;
         return {
           message_id: messageSeq,
@@ -419,6 +438,9 @@ export function resetMock() {
   kvStore.clear();
   chatMembers.clear();
   dmBlocked.clear();
+  richDmBlocked.clear();
+  dmSendCount.clear();
+  apiFailures.clear();
   messageSeq = 100;
 }
 
@@ -428,6 +450,13 @@ export function setChatMember(chatId, userId, status) {
   chatMembers.set(`${chatId}:${userId}`, status);
 }
 export function blockDm(userId) { dmBlocked.add(userId); }
+export function blockRichDm(userId) { richDmBlocked.add(userId); }
+export function failApi(method, { times = 1, error } = {}) {
+  apiFailures.set(method, {
+    remaining: times,
+    error: error || new Error(`${method} failed`),
+  });
+}
 export function findCalls(method) { return apiCalls.filter((c) => c.method === method); }
 
 export { BotApiError, TaskError };

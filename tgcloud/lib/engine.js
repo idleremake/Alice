@@ -17,7 +17,7 @@ import {
   editJoinMessage, getMe,
 } from './telegram.js';
 import { pickQuestion, pickImposter } from './questions.js';
-import { withLock, markOnce } from './locks.js';
+import { withLock, markOnce, clearOnce } from './locks.js';
 import {
   getGameById, getActiveGameByChat, getActiveGameByUser, listActivePlayers, getPlayer,
   listAnswers, listVotes, getAnswer, touchGame, casPhase, insertGame, claimChat, claimUser,
@@ -167,12 +167,69 @@ export async function leaveGame({ userId, chatId }) {
   await db.update(players).set({ active: false }).where(eq(players.id, player.id)).run();
   await releaseUser(userId);
 
-  if (game.state === STATES.ANSWERING) {
+  const latest = await getGameById(game.gameId);
+  if (!latest || latest.state === STATES.ENDED || latest.state === STATES.JOINING) {
+    return { ok: true, game: latest || game, player };
+  }
+
+  const roster = await listActivePlayers(game.gameId);
+  if (roster.length < MIN_PLAYERS) {
+    await endGame({
+      chatId: latest.chatId,
+      reason: 'Not enough players left. Game ended.',
+    });
+    return { ok: true, game: latest, player, ended: true };
+  }
+
+  const midRound = latest.state === STATES.ANSWERING || latest.state === STATES.VOTING;
+  if (midRound && latest.imposterId === userId) {
+    await abortRoundAfterImposterExit(latest, player);
+    return { ok: true, game: latest, player, roundAborted: true };
+  }
+
+  if (latest.state === STATES.ANSWERING) {
     await maybeFinishAnswers(game.gameId);
-  } else if (game.state === STATES.VOTING) {
+  } else if (latest.state === STATES.VOTING) {
     await maybeFinishVotes(game.gameId);
   }
-  return { ok: true, game, player };
+  return { ok: true, game: latest, player };
+}
+
+async function abortRoundAfterImposterExit(game, player) {
+  await sendHtml(
+    game.chatId,
+    `${mention(player.firstName, player.userId)} was the imposter and left. This round is cancelled — no imposter win.`,
+  );
+
+  try {
+    await db.insert(roundResults).values({
+      gameId: game.gameId,
+      round: game.currentRound,
+      imposterId: game.imposterId,
+      caught: true,
+      voteTally: {},
+    }).run();
+  } catch {
+    // Result already recorded for this round.
+  }
+
+  const now = clock.now();
+  const nextState = game.currentRound >= game.rounds ? STATES.ENDED : STATES.BETWEEN_ROUNDS;
+  const moved = await casPhase(game.gameId, game.state, game.phaseToken, {
+    state: nextState,
+    phaseEndsAt: now + BETWEEN_ROUNDS,
+  });
+  if (!moved) return;
+
+  if (nextState === STATES.ENDED) {
+    await finishGame(moved);
+  } else {
+    await sendHtml(game.chatId, 'Next round in <b>5 seconds.</b>');
+    await tasks.enqueue('nextRound', {
+      gameId: game.gameId,
+      token: moved.phaseToken,
+    }, { delay: BETWEEN_ROUNDS });
+  }
 }
 
 export async function kickPlayer({ chatId, actorId, targetId, canManage }) {
@@ -342,9 +399,13 @@ async function beginRound(gameId) {
   const usedQ = [...usedIds(game, 'usedQuestionIds'), question.id];
   const usedI = [...usedIds(game, 'usedImposterIds'), imposter.userId];
   const phaseEndsAt = clock.now() + ANSWER_DURATION;
+  const nextRoundNumber = game.state === STATES.BETWEEN_ROUNDS
+    ? game.currentRound + 1
+    : (game.currentRound || 1);
 
   const updated = await casPhase(gameId, game.state, game.phaseToken, {
     state: STATES.ANSWERING,
+    currentRound: nextRoundNumber,
     questionId: question.id,
     question: question.question,
     imposterQuestion: question.imposterQuestion,
@@ -360,17 +421,8 @@ async function beginRound(gameId) {
     `<b>Round ${updated.currentRound} of ${updated.rounds}</b>\n\nQuestions are in your DMs. You have <b>${ANSWER_DURATION} seconds</b> to reply.`,
   );
 
-  for (const player of roster) {
-    const q = player.userId === imposter.userId ? question.imposterQuestion : question.question;
-    await sendDmRich(player.userId, [
-      heading(`Round ${updated.currentRound}`, 3),
-      expandableQuote([paragraph(q)], 'Your question'),
-      paragraph('Reply with your answer. Clock\'s ticking.'),
-    ], {
-      fallback_text: `<b>Round ${updated.currentRound}</b>\n\n<blockquote>${escapeHtml(q)}</blockquote>\nReply with your answer.`,
-      message_effect_id: EFFECTS.party,
-    });
-  }
+  const delivered = await deliverRoundQuestions(updated, question);
+  if (!delivered) return;
 
   await tasks.enqueue('endAnswer', {
     gameId,
@@ -378,6 +430,65 @@ async function beginRound(gameId) {
     round: updated.currentRound,
     endsAt: phaseEndsAt,
   }, { delay: ANSWER_DURATION });
+}
+
+async function sendQuestionDm(player, game, question, isImposter) {
+  const q = isImposter ? question.imposterQuestion : question.question;
+  return sendDmRich(player.userId, [
+    heading(`Round ${game.currentRound}`, 3),
+    expandableQuote([paragraph(q)], 'Your question'),
+    paragraph('Reply with your answer. Clock\'s ticking.'),
+  ], {
+    fallback_text: `<b>Round ${game.currentRound}</b>\n\n<blockquote>${escapeHtml(q)}</blockquote>\nReply with your answer.`,
+    message_effect_id: EFFECTS.party,
+  });
+}
+
+async function dropPlayer(player) {
+  await db.update(players).set({ active: false }).where(eq(players.id, player.id)).run();
+  await releaseUser(player.userId);
+}
+
+async function deliverRoundQuestions(game, question) {
+  let roster = await listActivePlayers(game.gameId);
+  let imposterId = game.imposterId;
+  let usedI = usedIds(game, 'usedImposterIds');
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const failed = [];
+    for (const player of roster) {
+      const sent = await sendQuestionDm(player, game, question, player.userId === imposterId);
+      if (!sent) failed.push(player);
+    }
+    if (!failed.length) return true;
+
+    for (const p of failed) await dropPlayer(p);
+
+    const names = failed.map((p) => p.firstName).join(', ');
+    await sendHtml(
+      game.chatId,
+      `<i>Dropped ${escapeHtml(names)} because I couldn't DM them their question.</i>`,
+    );
+
+    roster = await listActivePlayers(game.gameId);
+    if (roster.length < MIN_PLAYERS) {
+      await endGame({
+        chatId: game.chatId,
+        reason: `Not enough players left after I couldn't DM: <b>${escapeHtml(names)}</b>. Game ended.`,
+      });
+      return false;
+    }
+
+    const imposterDropped = failed.some((p) => p.userId === imposterId);
+    if (!imposterDropped) return true;
+
+    const nextImposter = pickImposter(roster, usedI);
+    imposterId = nextImposter.userId;
+    usedI = [...usedI, imposterId];
+    await touchGame(game.gameId, { imposterId, usedImposterIds: usedI });
+    game = { ...game, imposterId, usedImposterIds: usedI };
+  }
+  return true;
 }
 
 export async function submitAnswer({ userId, text }) {
@@ -483,15 +594,25 @@ export async function endAnswer(input) {
       fallback_text: `<b>The question was</b>\n<blockquote>${escapeHtml(game.question)}</blockquote>\nAnswers are in.`,
     });
 
+    const votePayload = (targetId) => `vote:${game.gameId}:${game.currentRound}:${targetId}`;
+    const chunk = (list, size) => {
+      const rows = [];
+      for (let i = 0; i < list.length; i += size) rows.push(list.slice(i, i + size));
+      return rows;
+    };
+
     for (const voter of voters) {
       const choices = roster.filter((p) => p.userId !== voter.userId);
-      const kb = choices.map((p) => [
-        inlineButton(p.firstName, `vote:${game.gameId}:${p.userId}`, { style: 'primary' }),
-      ]);
+      const choiceRows = chunk(choices, 8);
+      const kb = choiceRows.map((row) => row.map((p) =>
+        inlineButton(p.firstName, votePayload(p.userId), { style: 'primary' }),
+      ));
       await sendDmRich(voter.userId, [
         heading("Who's the imposter?", 3),
         paragraph('Pick wisely.'),
-        buttons(choices.slice(0, 8).map((p) => callbackButton(p.firstName, `vote:${game.gameId}:${p.userId}`, 'primary'))),
+        ...choiceRows.map((row) => buttons(row.map((p) =>
+          callbackButton(p.firstName, votePayload(p.userId), 'primary'),
+        ))),
       ], {
         fallback_text: "<b>Who's the imposter?</b>\n\nPick wisely.",
         reply_markup: inlineKeyboard(kb),
@@ -510,10 +631,13 @@ export async function endAnswer(input) {
   return lock.ran ? lock.value : { skipped: true, locked: true };
 }
 
-export async function castVote({ gameId, voterId, targetId }) {
+export async function castVote({ gameId, voterId, targetId, round }) {
   const game = await getGameById(gameId);
   if (!game) return { ok: false, error: 'missing' };
   if (game.state !== STATES.VOTING) return { ok: false, error: 'phase' };
+  if (round == null || Number(round) !== Number(game.currentRound)) {
+    return { ok: false, error: 'stale' };
+  }
   if (voterId === targetId) return { ok: false, error: 'self' };
 
   const voter = await getPlayer(gameId, voterId);
@@ -568,9 +692,6 @@ export async function maybeFinishVotes(gameId) {
 
 export async function endVote(input) {
   const lock = await withLock(`lock:vote:${input.gameId}:${input.token}:${input.round}`, 30, async () => {
-    const first = await markOnce(`posted:vote:${input.gameId}:${input.round}`, 7200);
-    if (!first) return { skipped: true, duplicate: true };
-
     const game = await getGameById(input.gameId);
     if (!game || game.state !== STATES.VOTING) return { skipped: true };
     if (game.phaseToken !== input.token || game.currentRound !== input.round) return { skipped: true };
@@ -586,82 +707,107 @@ export async function endVote(input) {
       return { deferred: true };
     }
 
-    const roster = await listActivePlayers(game.gameId);
-    const cast = await listVotes(game.gameId, game.currentRound);
-    const tally = {};
-    for (const v of cast) tally[v.targetId] = (tally[v.targetId] || 0) + 1;
-
-    let caught = false;
-    const counts = Object.values(tally);
-    if (counts.length) {
-      const top = Math.max(...counts);
-      const leaders = Object.keys(tally).filter((id) => tally[id] === top).map(Number);
-      caught = leaders.length === 1 && leaders[0] === game.imposterId;
-    }
+    const markKey = `posted:vote:${input.gameId}:${input.round}`;
+    const first = await markOnce(markKey, 7200);
+    if (!first) return { skipped: true, duplicate: true };
 
     try {
-      await db.insert(roundResults).values({
-        gameId: game.gameId,
-        round: game.currentRound,
-        imposterId: game.imposterId,
-        caught,
-        voteTally: tally,
-      }).run();
-    } catch {
-      return { skipped: true, duplicate: true };
+      const roster = await listActivePlayers(game.gameId);
+      const cast = await listVotes(game.gameId, game.currentRound);
+      const tally = {};
+      for (const v of cast) tally[v.targetId] = (tally[v.targetId] || 0) + 1;
+
+      let caught = false;
+      const counts = Object.values(tally);
+      if (counts.length) {
+        const top = Math.max(...counts);
+        const leaders = Object.keys(tally).filter((id) => tally[id] === top).map(Number);
+        caught = leaders.length === 1 && leaders[0] === game.imposterId;
+      }
+
+      const existingResult = await db.select().from(roundResults)
+        .where(and(eq(roundResults.gameId, game.gameId), eq(roundResults.round, game.currentRound)))
+        .get();
+      if (existingResult) {
+        caught = Boolean(existingResult.caught);
+      } else {
+        try {
+          await db.insert(roundResults).values({
+            gameId: game.gameId,
+            round: game.currentRound,
+            imposterId: game.imposterId,
+            caught,
+            voteTally: tally,
+          }).run();
+        } catch (err) {
+          const again = await db.select().from(roundResults)
+            .where(and(eq(roundResults.gameId, game.gameId), eq(roundResults.round, game.currentRound)))
+            .get();
+          if (!again) throw err;
+          caught = Boolean(again.caught);
+        }
+      }
+
+      const imposter = await getPlayer(game.gameId, game.imposterId);
+      const tallyRows = [[
+        cell('Player', { header: true }),
+        cell('Votes', { header: true, align: 'right' }),
+      ]];
+      for (const p of roster) {
+        tallyRows.push([cell(p.firstName), cell(String(tally[p.userId] || 0), { align: 'right' })]);
+      }
+
+      const verdict = caught
+        ? 'Caught. The players sniffed out the imposter.'
+        : 'Wrong. The imposter got away.';
+
+      await sendRich(game.chatId, [
+        heading(`Round ${game.currentRound} — Results`, 2),
+        table(tallyRows, 'Vote tally'),
+        paragraph(['The imposter was ', spoiler(imposter?.firstName || 'Unknown')]),
+        expandableQuote([paragraph(game.imposterQuestion || '')], 'Imposter question'),
+        paragraph(verdict),
+      ], {
+        fallback_text: `<b>Round ${game.currentRound} — Results</b>\n${verdict}`,
+      });
+
+      const nextState = game.currentRound >= game.rounds ? STATES.ENDED : STATES.BETWEEN_ROUNDS;
+      const moved = await casPhase(game.gameId, STATES.VOTING, game.phaseToken, {
+        state: nextState,
+        phaseEndsAt: now + BETWEEN_ROUNDS,
+      });
+      if (!moved) {
+        const latest = await getGameById(game.gameId);
+        if (!latest || latest.state === STATES.VOTING) await clearOnce(markKey);
+        return { skipped: true };
+      }
+
+      for (const p of roster) {
+        const votedCorrect = cast.some((v) => v.voterId === p.userId && v.targetId === game.imposterId);
+        const delta = {
+          points: 1 + (votedCorrect ? 2 : 0) + (p.userId === game.imposterId && !caught ? 3 : 0),
+          roundsPlayed: 1,
+          impostersCaught: votedCorrect ? 1 : 0,
+          imposterWins: p.userId === game.imposterId && !caught ? 1 : 0,
+        };
+        await bumpScores(p.userId, game.chatId, p.firstName, delta);
+      }
+
+      if (nextState === STATES.ENDED) {
+        await finishGame(moved);
+      } else {
+        await sendHtml(game.chatId, 'Next round in <b>5 seconds.</b>');
+        await tasks.enqueue('nextRound', {
+          gameId: game.gameId,
+          token: moved.phaseToken,
+        }, { delay: BETWEEN_ROUNDS });
+      }
+      return { caught, ended: nextState === STATES.ENDED };
+    } catch (err) {
+      const latest = await getGameById(input.gameId);
+      if (!latest || latest.state === STATES.VOTING) await clearOnce(markKey);
+      throw err;
     }
-
-    const nextState = game.currentRound >= game.rounds ? STATES.ENDED : STATES.BETWEEN_ROUNDS;
-    const moved = await casPhase(game.gameId, STATES.VOTING, game.phaseToken, {
-      state: nextState,
-      phaseEndsAt: now + BETWEEN_ROUNDS,
-    });
-    if (!moved) return { skipped: true };
-
-    const imposter = await getPlayer(game.gameId, game.imposterId);
-    const tallyRows = [[
-      cell('Player', { header: true }),
-      cell('Votes', { header: true, align: 'right' }),
-    ]];
-    for (const p of roster) {
-      tallyRows.push([cell(p.firstName), cell(String(tally[p.userId] || 0), { align: 'right' })]);
-    }
-
-    const verdict = caught
-      ? 'Caught. The players sniffed out the imposter.'
-      : 'Wrong. The imposter got away.';
-
-    await sendRich(game.chatId, [
-      heading(`Round ${game.currentRound} — Results`, 2),
-      table(tallyRows, 'Vote tally'),
-      paragraph(['The imposter was ', spoiler(imposter?.firstName || 'Unknown')]),
-      expandableQuote([paragraph(game.imposterQuestion || '')], 'Imposter question'),
-      paragraph(verdict),
-    ], {
-      fallback_text: `<b>Round ${game.currentRound} — Results</b>\n${verdict}`,
-    });
-
-    for (const p of roster) {
-      const votedCorrect = cast.some((v) => v.voterId === p.userId && v.targetId === game.imposterId);
-      const delta = {
-        points: 1 + (votedCorrect ? 2 : 0) + (p.userId === game.imposterId && !caught ? 3 : 0),
-        roundsPlayed: 1,
-        impostersCaught: votedCorrect ? 1 : 0,
-        imposterWins: p.userId === game.imposterId && !caught ? 1 : 0,
-      };
-      await bumpScores(p.userId, game.chatId, p.firstName, delta);
-    }
-
-    if (nextState === STATES.ENDED) {
-      await finishGame(moved);
-    } else {
-      await sendHtml(game.chatId, 'Next round in <b>5 seconds.</b>');
-      await tasks.enqueue('nextRound', {
-        gameId: game.gameId,
-        token: moved.phaseToken,
-      }, { delay: BETWEEN_ROUNDS });
-    }
-    return { caught, ended: nextState === STATES.ENDED };
   });
   return lock.ran ? lock.value : { skipped: true, locked: true };
 }
@@ -670,11 +816,6 @@ export async function nextRound(input) {
   const game = await getGameById(input.gameId);
   if (!game || game.state !== STATES.BETWEEN_ROUNDS) return { skipped: true };
   if (game.phaseToken !== input.token) return { skipped: true };
-  const bumped = await casPhase(game.gameId, STATES.BETWEEN_ROUNDS, game.phaseToken, {
-    currentRound: game.currentRound + 1,
-    state: STATES.BETWEEN_ROUNDS,
-  });
-  if (!bumped) return { skipped: true };
   await beginRound(game.gameId);
   return { ok: true };
 }
