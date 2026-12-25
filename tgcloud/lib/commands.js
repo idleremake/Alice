@@ -21,6 +21,7 @@ import {
   submitAnswer, getActiveGameByChat, getActiveGameByUser, getGameById,
 } from './engine.js';
 import { clock } from './clock.js';
+import { richEmoji, htmlEmoji, iconId } from './emoji.js';
 
 const HELP_FALLBACK = `<b>Alice — Social Deduction Game</b>
 
@@ -40,7 +41,7 @@ Everyone gets the same question — except one person who gets a slightly differ
 
 function helpBlocks() {
   return [
-    heading('Alice — Social Deduction Game', 2),
+    heading([richEmoji('chat'), ' Alice — Social Deduction Game'], 2),
     paragraph('Everyone gets the same question — except one person who gets a slightly different one. Answers go public. Players vote. The imposter just has to not get caught.'),
     expandableQuote([
       paragraph('Game starts → players join via the pinned button → questions land in DMs → answers get collected → everything is revealed in the group → voting happens privately in the group via ephemeral messages → results drop → repeat.'),
@@ -56,22 +57,27 @@ function helpBlocks() {
       [cell('/mystatus'), cell('Players'), cell('Private status in the group')],
       [cell('/leaderboard'), cell('Anyone'), cell('Group scores; add global')],
       [cell('/addquestion'), cell('Sudo'), cell('category | crew | imposter')],
-    ], 'Commands'),
+    ], [richEmoji('index'), ' Commands']),
     paragraph('Extend, forcestart, endgame, and kick are restricted to the host, group admins, and sudo users. 3 players minimum.'),
   ];
 }
 
+/** Leading alert emoji for errors, unless the message already carries its own custom emoji. */
+function withErrorEmoji(text) {
+  return String(text).startsWith('<tg-emoji') ? text : `${htmlEmoji('alert')} ${text}`;
+}
+
 async function replyError(message, text) {
   if (isGroup(message.chat) && message.from) {
-    await sendEphemeral(message.chat.id, message.from.id, text);
+    await sendEphemeral(message.chat.id, message.from.id, withErrorEmoji(text));
     return;
   }
-  await sendHtml(message.chat.id, text);
+  await sendHtml(message.chat.id, withErrorEmoji(text));
 }
 
 async function requireGroup(message) {
   if (!isGroup(message.chat)) {
-    await sendHtml(message.chat.id, 'This only works in a group. Go find some people.');
+    await sendHtml(message.chat.id, `${htmlEmoji('blocked')} This only works in a group. Go find some people.`);
     return false;
   }
   return true;
@@ -80,7 +86,7 @@ async function requireGroup(message) {
 async function requireManage(message, game) {
   const ok = await canManageGame(game, message.from.id);
   if (!ok) {
-    await replyError(message, 'Host, admins, or sudo only.');
+    await replyError(message, `${htmlEmoji('blocked')} Host, admins, or sudo only.`);
     return false;
   }
   return true;
@@ -96,7 +102,7 @@ export async function handleStart(message) {
     if (result.ok) {
       await sendDm(
         message.from.id,
-        `You're in — <b>${escapeHtml(result.game.chatName)}</b>.\n\nStay here. Your question comes through DM when the game starts.`,
+        `${htmlEmoji('thumbsUp')} You're in — <b>${escapeHtml(result.game.chatName)}</b>.\n\nStay here. Your question comes through DM when the game starts.`,
         { message_effect_id: EFFECTS.thumbsUp },
       );
       return;
@@ -107,7 +113,7 @@ export async function handleStart(message) {
       already: "You're already in. Relax.",
       other_game: "You're already in another active game. Finish or /leave that one first.",
     };
-    await sendHtml(message.chat.id, map[result.error] || "That game doesn't exist or already ended.");
+    await sendHtml(message.chat.id, `${htmlEmoji('alert')} ${map[result.error] || "That game doesn't exist or already ended."}`);
     return;
   }
 
@@ -121,21 +127,21 @@ export async function handleStart(message) {
 
   const name = escapeHtml(displayName(message.from));
   await sendRich(message.chat.id, [
-    heading(`Hey ${displayName(message.from)}`, 2),
+    heading([richEmoji('chat'), ` Hey ${displayName(message.from)}`], 2),
     paragraph("I'm Alice — your game host, whether you like it or not."),
     expandableQuote([
       paragraph('I run a social deduction game. Everyone gets the same question, except one player who gets a slightly different one. Your job is to figure out who that is before they fool everyone.'),
     ], 'What is this?'),
     paragraph('Add me to a group and use /startgame.'),
     buttons([
-      callbackButton('Help & Rules?', 'show_help', 'primary'),
-      urlButton('Any Issues?', ISSUES_LINK),
+      callbackButton([richEmoji('bookmark'), ' Help & Rules?'], 'show_help', 'primary'),
+      urlButton([richEmoji('alert'), ' Any Issues?'], ISSUES_LINK),
     ]),
   ], {
     fallback_text: `Hey <b>${name}</b>\n\nI'm <b>Alice</b>. Add me to a group and use /startgame.`,
     fallback_reply_markup: inlineKeyboard([[
-      inlineButton('Help & Rules?', 'show_help', { style: 'primary' }),
-      { text: 'Any Issues?', url: ISSUES_LINK },
+      inlineButton('Help & Rules?', 'show_help', { style: 'primary', icon_custom_emoji_id: iconId('bookmark') }),
+      { text: 'Any Issues?', url: ISSUES_LINK, icon_custom_emoji_id: iconId('alert') },
     ]]),
     message_effect_id: message.chat.type === 'private' ? EFFECTS.party : undefined,
   });
@@ -184,7 +190,7 @@ export async function handleExtend(message, args) {
   }
   await sendHtml(
     message.chat.id,
-    `Extended by <b>${result.added}s</b>. Join window now closes in <b>${Math.max(0, result.remaining)}s</b>.`,
+    `${htmlEmoji('ok')} Extended by <b>${result.added}s</b>. Join window now closes in <b>${Math.max(0, result.remaining)}s</b>.`,
   );
 }
 
@@ -201,7 +207,7 @@ export async function handleForceStart(message) {
     await replyError(message, 'No join phase to force-start.');
     return;
   }
-  await sendHtml(message.chat.id, 'Join window closed. Starting now.');
+  await sendHtml(message.chat.id, `${htmlEmoji('ok')} Join window closed. Starting now.`);
 }
 
 export async function handleEndGame(message) {
@@ -222,7 +228,7 @@ export async function handleLeave(message) {
     await replyError(message, "You're not in an active game.");
     return;
   }
-  await sendHtml(message.chat.id, `${escapeHtml(displayName(message.from))} left the game.`);
+  await sendHtml(message.chat.id, `${htmlEmoji('ok')} ${escapeHtml(displayName(message.from))} left the game.`);
 }
 
 function resolveKickTarget(message, args) {
@@ -279,7 +285,7 @@ export async function handleMyStatus(message) {
     : 'Not in this game';
 
   const blocks = [
-    heading('Your status', 3),
+    heading([richEmoji('bookmark'), ' Your status'], 3),
     table([
       [cell('Field', { header: true }), cell('Value', { header: true })],
       [cell('Game'), cell(game.gameId)],
@@ -307,30 +313,30 @@ export async function handleLeaderboard(message, args) {
   const tableRows = [[
     cell('#', { header: true }),
     cell('Player', { header: true }),
-    cell('Points', { header: true, align: 'right' }),
+    cell([richEmoji('coin'), ' Points'], { header: true, align: 'right' }),
     cell('Caught', { header: true, align: 'right' }),
   ]];
   rows.forEach((r, i) => {
     tableRows.push([
-      cell(String(i + 1)),
+      cell(i === 0 ? [richEmoji('crown'), ' 1'] : String(i + 1)),
       cell(r.displayName),
       cell(String(r.points), { align: 'right' }),
       cell(String(r.impostersCaught), { align: 'right' }),
     ]);
   });
   if (!rows.length) {
-    await sendHtml(message.chat.id, `${title}: no scores yet.`);
+    await sendHtml(message.chat.id, `${htmlEmoji('trophy')} ${title}: no scores yet.`);
     return;
   }
   await sendRich(message.chat.id, [
-    heading(title, 2),
+    heading([richEmoji('trophy'), ' ', title], 2),
     table(tableRows, title),
   ], { fallback_text: title });
 }
 
 export async function handleAddQuestion(message, argText) {
   if (!(await isSudo(message.from.id))) {
-    await replyError(message, 'Sudo only.');
+    await replyError(message, `${htmlEmoji('blocked')} Sudo only.`);
     return;
   }
   const parts = argText.split('|').map((s) => s.trim()).filter(Boolean);
@@ -349,7 +355,7 @@ export async function handleAddQuestion(message, argText) {
 
 export async function handleDelQuestion(message, args) {
   if (!(await isSudo(message.from.id))) {
-    await replyError(message, 'Sudo only.');
+    await replyError(message, `${htmlEmoji('blocked')} Sudo only.`);
     return;
   }
   const id = Number.parseInt(args[0], 10);
@@ -363,7 +369,7 @@ export async function handleDelQuestion(message, args) {
 
 export async function handleListQuestions(message, args) {
   if (!(await isSudo(message.from.id))) {
-    await replyError(message, 'Sudo only.');
+    await replyError(message, `${htmlEmoji('blocked')} Sudo only.`);
     return;
   }
   const rows = await listQuestions(args[0]);
@@ -383,7 +389,7 @@ export async function handleListQuestions(message, args) {
 
 export async function handleAddSudo(message, args) {
   if (!(await isSudo(message.from.id))) {
-    await replyError(message, 'Sudo only.');
+    await replyError(message, `${htmlEmoji('blocked')} Sudo only.`);
     return;
   }
   const id = Number.parseInt(args[0], 10);
@@ -414,7 +420,7 @@ export async function handleDmText(message) {
   if (game.state === 'answering') {
     const result = await submitAnswer({ userId: message.from.id, text });
     if (result.ok) {
-      await sendDm(message.from.id, 'Answer received. Now we wait for the others.', {
+      await sendDm(message.from.id, `${htmlEmoji('thumbsUp')} Answer received. Now we wait for the others.`, {
         message_effect_id: EFFECTS.thumbsUp,
       });
       return;

@@ -2,6 +2,7 @@ import { api } from 'sdk';
 import { castVote } from '../lib/engine.js';
 import { sendRich } from '../lib/telegram.js';
 import { helpBlocks, HELP_FALLBACK } from '../lib/commands.js';
+import { htmlEmoji } from '../lib/emoji.js';
 
 export default async function (query) {
   const data = query.data || '';
@@ -41,7 +42,7 @@ export default async function (query) {
     if (result.ok) {
       await api.answerCallbackQuery({ callback_query_id: query.id });
       const name = result.target?.firstName || 'that player';
-      const confirm = `Voted for <b>${name}</b>. Hope you're right.`;
+      const confirm = `${htmlEmoji('thumbsUp')} Voted for <b>${name}</b>. Hope you're right.`;
       try {
         if (query.message?.ephemeral_message_id) {
           await api.editEphemeralMessageText({

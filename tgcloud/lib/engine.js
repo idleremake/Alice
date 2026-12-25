@@ -23,14 +23,15 @@ import {
   listAnswers, listVotes, getAnswer, touchGame, casPhase, insertGame, claimChat, claimUser,
   releaseChat, releaseUser, releaseGameUsers, bumpScores, usedIds,
 } from './store.js';
+import { richEmoji, htmlEmoji, iconId } from './emoji.js';
 
 function joinBlocks(game, remaining, joinUrl) {
   return [
-    heading('A new game is starting.', 2),
+    heading([richEmoji('fire'), ' A new game is starting.'], 2),
     paragraph(`Rounds: ${game.rounds}  ·  ID: ${game.gameId}`),
     paragraph('Press the button below to join. You will confirm in my DM.'),
-    paragraph(`Join window closes in ${remaining}s.`),
-    buttons([urlButton('Join Game', joinUrl, 'primary')]),
+    paragraph([richEmoji('hourglass'), ` Join window closes in ${remaining}s.`]),
+    buttons([urlButton([richEmoji('plus'), ' Join Game'], joinUrl, 'primary')]),
   ];
 }
 
@@ -95,7 +96,7 @@ export async function createGame({ chatId, chatName, hostId, rounds }) {
   const remaining = Math.max(0, joinEndsAt - clock.now());
   const msg = await sendRich(chatId, joinBlocks(game, remaining, url), {
     fallback_text: `<b>A new game is starting.</b>\nRounds: ${nRounds}\nJoin window closes in ${remaining}s.`,
-    reply_markup: inlineKeyboard([[{ text: 'Join Game', url, style: 'primary' }]]),
+    reply_markup: inlineKeyboard([[{ text: 'Join Game', url, style: 'primary', icon_custom_emoji_id: iconId('plus') }]]),
   });
   if (msg?.message_id) {
     await pinMessage(chatId, msg.message_id);
@@ -150,7 +151,7 @@ export async function joinGame({ gameId, user }) {
   const roster = await listActivePlayers(gameId);
   await sendHtml(
     game.chatId,
-    `${mention(displayName(user), user.id)} joined. <i>${roster.length} player${roster.length === 1 ? '' : 's'} in.</i>`,
+    `${htmlEmoji('thumbsUp')} ${mention(displayName(user), user.id)} joined. <i>${roster.length} player${roster.length === 1 ? '' : 's'} in.</i>`,
   );
   await reactJoin(game.chatId, game.joinMessageId);
   return { ok: true, game, count: roster.length };
@@ -305,7 +306,7 @@ export async function tickJoin(input) {
       game.chatId,
       game.joinMessageId,
       joinBlocks(game, remaining, url),
-      inlineKeyboard([[{ text: 'Join Game', url, style: 'primary' }]]),
+      inlineKeyboard([[{ text: 'Join Game', url, style: 'primary', icon_custom_emoji_id: iconId('plus') }]]),
     );
   }
   if (remaining > 0 && game.state === STATES.JOINING) {
@@ -435,9 +436,9 @@ async function beginRound(gameId) {
 async function sendQuestionDm(player, game, question, isImposter) {
   const q = isImposter ? question.imposterQuestion : question.question;
   return sendDmRich(player.userId, [
-    heading(`Round ${game.currentRound}`, 3),
+    heading([richEmoji('pencil'), ` Round ${game.currentRound}`], 3),
     expandableQuote([paragraph(q)], 'Your question'),
-    paragraph('Reply with your answer. Clock\'s ticking.'),
+    paragraph([richEmoji('hourglass'), ' Reply with your answer. Clock\'s ticking.']),
   ], {
     fallback_text: `<b>Round ${game.currentRound}</b>\n\n<blockquote>${escapeHtml(q)}</blockquote>\nReply with your answer.`,
     message_effect_id: EFFECTS.party,
@@ -519,7 +520,7 @@ export async function submitAnswer({ userId, text }) {
 
   await sendHtml(
     game.chatId,
-    `${mention(player.firstName, player.userId)} submitted their answer.`,
+    `${htmlEmoji('ok')} ${mention(player.firstName, player.userId)} submitted their answer.`,
   );
 
   await maybeFinishAnswers(game.gameId);
@@ -586,7 +587,7 @@ export async function endAnswer(input) {
     }
 
     await sendRich(game.chatId, [
-      heading(`Round ${game.currentRound} answers`, 2),
+      heading([richEmoji('news'), ` Round ${game.currentRound} answers`], 2),
       paragraph([spoiler('Crew question: '), game.question]),
       table(rows, 'Answers'),
       footer('Vote privately in this group. You have 90 seconds.'),
@@ -608,7 +609,7 @@ export async function endAnswer(input) {
         inlineButton(p.firstName, votePayload(p.userId), { style: 'primary' }),
       ));
       await sendEphemeralRich(game.chatId, voter.userId, [
-        heading("Who's the imposter?", 3),
+        heading([richEmoji('alert'), " Who's the imposter?"], 3),
         paragraph('Pick wisely.'),
         ...choiceRows.map((row) => buttons(row.map((p) =>
           callbackButton(p.firstName, votePayload(p.userId), 'primary'),
@@ -761,9 +762,9 @@ export async function endVote(input) {
         : 'Wrong. The imposter got away.';
 
       await sendRich(game.chatId, [
-        heading(`Round ${game.currentRound} — Results`, 2),
+        heading([richEmoji(caught ? 'trophy' : 'skull'), ` Round ${game.currentRound} — Results`], 2),
         table(tallyRows, 'Vote tally'),
-        paragraph(['The imposter was ', spoiler(imposter?.firstName || 'Unknown')]),
+        paragraph([richEmoji('crown'), ' The imposter was ', spoiler(imposter?.firstName || 'Unknown')]),
         expandableQuote([paragraph(game.imposterQuestion || '')], 'Imposter question'),
         paragraph(verdict),
       ], {
@@ -843,14 +844,14 @@ async function finishGame(game) {
       : 'A draw. Nobody wins.';
 
   await sendRich(game.chatId, [
-    heading('Game over', 2),
+    heading([richEmoji('trophy'), ' Game over'], 2),
     table(rows, 'Round by round'),
     table([
       [cell('Side', { header: true }), cell('Wins', { header: true, align: 'right' })],
       [cell('Players'), cell(String(playerWins), { align: 'right' })],
       [cell('Imposter'), cell(String(imposterWins), { align: 'right' })],
     ], 'Final score'),
-    paragraph(outcome),
+    paragraph([richEmoji('crown'), ' ', outcome]),
   ], { fallback_text: `<b>Game over</b>\n${outcome}` });
 
   const roster = await listActivePlayers(game.gameId);

@@ -17,6 +17,7 @@ import handleCallback from '../tgcloud/handlers/callback_query.js';
 import { ANSWER_MAX_CHARS, STATES } from '../tgcloud/lib/config.js';
 import { seedStarterQuestions, pickQuestion, pickImposter } from '../tgcloud/lib/questions.js';
 import { STARTER_QUESTIONS } from '../tgcloud/lib/questions-bank.js';
+import { EMOJIS, richEmoji, htmlEmoji, iconId } from '../tgcloud/lib/emoji.js';
 
 const CHAT = -1001;
 const HOST = { id: 11, first_name: 'Host', username: 'host' };
@@ -448,7 +449,7 @@ describe('commands', () => {
     assert.equal(rich.params.fallback_reply_markup, undefined);
     const buttonBlock = rich.params.rich_message.blocks.find((b) => b.type === 'buttons');
     assert.equal(buttonBlock.buttons[0].callback_data, 'show_help');
-    assert.equal(buttonBlock.buttons[1].text, 'Any Issues?');
+    assert.equal(buttonBlock.buttons[1].text[1], ' Any Issues?');
   });
 
   it('keeps /start buttons on the HTML fallback when sendRichMessage fails', async () => {
@@ -904,5 +905,266 @@ describe('bug fixes', () => {
     const watchdogRetry = await nextRound({ gameId: game.gameId, token: current.phaseToken });
     assert.equal(watchdogRetry.skipped, true);
     assert.equal((await getGameById(game.gameId)).currentRound, 2);
+  });
+});
+
+describe('AdaptivePixelEmoji custom emojis', () => {
+  const IDS = new Set(Object.values(EMOJIS).map((e) => e.id));
+
+  function collectCustomEmoji(node, out = []) {
+    if (Array.isArray(node)) {
+      for (const n of node) collectCustomEmoji(n, out);
+    } else if (node && typeof node === 'object') {
+      if (node.type === 'custom_emoji') out.push(node);
+      for (const v of Object.values(node)) collectCustomEmoji(v, out);
+    }
+    return out;
+  }
+
+  function richCalls() {
+    return findCalls('sendRichMessage');
+  }
+
+  function assertValidNodes(nodes, label) {
+    assert.ok(nodes.length > 0, label + ': expected custom_emoji nodes');
+    for (const n of nodes) {
+      assert.equal(typeof n.custom_emoji_id, 'string');
+      assert.ok(IDS.has(n.custom_emoji_id), label + ': unknown custom emoji id ' + n.custom_emoji_id);
+      assert.equal(typeof n.alternative_text, 'string');
+    }
+  }
+
+  it('exports the AdaptivePixelEmoji IDs and helpers', () => {
+    assert.equal(EMOJIS.star.id, '5460980668378931880');
+    assert.equal(iconId('bookmark'), '5237868881267153432');
+    assert.deepEqual(richEmoji('trophy'), {
+      type: 'custom_emoji',
+      custom_emoji_id: '5312160339335347417',
+      alternative_text: '🏆',
+    });
+    assert.equal(htmlEmoji('alert'), '<tg-emoji emoji-id="5258382581375723416">❗️</tg-emoji>');
+  });
+
+  it('/start rich buttons carry custom emojis with no duplicate outside reply_markup', async () => {
+    await dispatchMessage(dm(HOST, '/start'));
+    const rich = richCalls().find((c) =>
+      (c.params?.rich_message?.blocks || []).some((b) => b.type === 'buttons'),
+    );
+    assert.ok(rich);
+    assert.equal(rich.params.reply_markup, undefined);
+    assert.equal(rich.params.fallback_reply_markup, undefined);
+    const blocks = rich.params.rich_message.blocks;
+    const headingBlock = blocks.find((b) => b.type === 'heading');
+    assert.deepEqual(headingBlock.text[0], richEmoji('chat'));
+    const btns = blocks.find((b) => b.type === 'buttons').buttons;
+    assert.deepEqual(btns[0].text[0], richEmoji('bookmark'));
+    assert.equal(btns[0].text[1], ' Help & Rules?');
+    assert.deepEqual(btns[1].text[0], richEmoji('alert'));
+    assert.equal(btns[1].text[1], ' Any Issues?');
+    assert.equal(btns[0].icon_custom_emoji_id, undefined);
+    assertValidNodes(collectCustomEmoji(blocks), '/start');
+  });
+
+  it('/start HTML fallback buttons carry icon_custom_emoji_id', async () => {
+    failApi('sendRichMessage', {
+      times: 1,
+      error: new BotApiError('rich messages unavailable', { code: 400, method: 'sendRichMessage' }),
+    });
+    await dispatchMessage(dm(HOST, '/start'));
+    const html = findCalls('sendMessage').find((c) =>
+      String(c.params?.text || '').includes("I'm <b>Alice</b>"),
+    );
+    assert.ok(html);
+    const row = html.params.reply_markup.inline_keyboard[0];
+    assert.equal(row[0].icon_custom_emoji_id, iconId('bookmark'));
+    assert.equal(row[1].icon_custom_emoji_id, iconId('alert'));
+  });
+
+  it('/help, /mystatus and /leaderboard rich messages use custom emojis', async () => {
+    await dispatchMessage(dm(HOST, '/help'));
+    const help = richCalls().at(-1);
+    const helpNodes = collectCustomEmoji(help.params.rich_message.blocks);
+    assertValidNodes(helpNodes, '/help');
+    assert.ok(helpNodes.some((n) => n.custom_emoji_id === iconId('chat')));
+    assert.ok(helpNodes.some((n) => n.custom_emoji_id === iconId('index')));
+
+    const game = await lobby(1);
+    await fillLobby(game);
+    await dispatchMessage(groupMessage(P2, '/mystatus'));
+    const status = richCalls().find((c) => c.params?.ephemeral_message_parameters
+      && JSON.stringify(c.params.rich_message).includes('Your status'));
+    assert.ok(status, 'expected rich /mystatus');
+    assert.ok(collectCustomEmoji(status.params.rich_message.blocks)
+      .some((n) => n.custom_emoji_id === iconId('bookmark')));
+
+    await startRound(game);
+    const latest = await getGameById(game.gameId);
+    await endAnswer({ gameId: game.gameId, token: latest.phaseToken, round: latest.currentRound, early: false });
+  });
+
+  it('lobby, question, reveal, vote, results and game over rich messages use custom emojis', async () => {
+    const game = await lobby(1);
+    const lobbyCall = richCalls().find((c) =>
+      JSON.stringify(c.params.rich_message).includes('A new game is starting'));
+    assert.ok(lobbyCall);
+    const lobbyNodes = collectCustomEmoji(lobbyCall.params.rich_message.blocks);
+    assertValidNodes(lobbyNodes, 'lobby');
+    for (const key of ['fire', 'hourglass', 'plus']) {
+      assert.ok(lobbyNodes.some((n) => n.custom_emoji_id === iconId(key)), 'lobby missing ' + key);
+    }
+    assert.equal(lobbyCall.params.reply_markup.inline_keyboard[0][0].icon_custom_emoji_id, iconId('plus'));
+
+    await fillLobby(game);
+    await startRound(game);
+    const question = richCalls().find((c) => c.params.chat_id === HOST.id
+      && JSON.stringify(c.params.rich_message).includes("Clock's ticking"));
+    assert.ok(question, 'expected question DM');
+    const qNodes = collectCustomEmoji(question.params.rich_message.blocks);
+    assert.ok(qNodes.some((n) => n.custom_emoji_id === iconId('pencil')));
+    assert.ok(qNodes.some((n) => n.custom_emoji_id === iconId('hourglass')));
+
+    for (const user of [HOST, P2, P3]) {
+      await submitAnswer({ userId: user.id, text: 'answer ' + user.id });
+    }
+    let latest = await getGameById(game.gameId);
+    if (latest.state === STATES.ANSWERING) {
+      now = latest.phaseEndsAt + 1;
+      clock.now = () => now;
+      await endAnswer({ gameId: game.gameId, token: latest.phaseToken, round: latest.currentRound });
+    }
+    const reveal = richCalls().find((c) =>
+      JSON.stringify(c.params.rich_message).includes('answers"') || JSON.stringify(c.params.rich_message).includes(' answers'));
+    assert.ok(reveal, 'expected answers reveal');
+    assert.ok(collectCustomEmoji(reveal.params.rich_message.blocks)
+      .some((n) => n.custom_emoji_id === iconId('news')));
+
+    const votes = richCalls().filter((c) => c.params?.ephemeral_message_parameters
+      && JSON.stringify(c.params.rich_message).includes("Who's the imposter"));
+    assert.ok(votes.length >= 1, 'expected vote prompts');
+    for (const v of votes) {
+      const blocks = v.params.rich_message.blocks;
+      assert.deepEqual(blocks.find((b) => b.type === 'heading').text[0], richEmoji('alert'));
+      for (const b of blocks.filter((x) => x.type === 'buttons')) {
+        for (const btn of b.buttons) assert.equal(typeof btn.text, 'string');
+      }
+    }
+
+    latest = await getGameById(game.gameId);
+    const imposterId = latest.imposterId;
+    for (const user of [HOST, P2, P3]) {
+      if (user.id === imposterId) continue;
+      await castVote({ gameId: game.gameId, voterId: user.id, targetId: imposterId, round: latest.currentRound });
+    }
+    latest = await getGameById(game.gameId);
+    if (latest.state === STATES.VOTING) {
+      now = latest.phaseEndsAt + 1;
+      clock.now = () => now;
+      await endVote({ gameId: game.gameId, token: latest.phaseToken, round: latest.currentRound });
+    }
+
+    const results = richCalls().find((c) => JSON.stringify(c.params.rich_message).includes('Results'));
+    assert.ok(results, 'expected results');
+    const rNodes = collectCustomEmoji(results.params.rich_message.blocks);
+    assertValidNodes(rNodes, 'results');
+    assert.ok(rNodes.some((n) => n.custom_emoji_id === iconId('crown')));
+    assert.ok(rNodes.some((n) => n.custom_emoji_id === iconId('trophy') || n.custom_emoji_id === iconId('skull')));
+
+    const over = richCalls().find((c) => JSON.stringify(c.params.rich_message).includes('Game over'));
+    assert.ok(over, 'expected game over');
+    const oNodes = collectCustomEmoji(over.params.rich_message.blocks);
+    assert.ok(oNodes.some((n) => n.custom_emoji_id === iconId('trophy')));
+    assert.ok(oNodes.some((n) => n.custom_emoji_id === iconId('crown')));
+
+    for (const call of richCalls()) {
+      for (const n of collectCustomEmoji(call.params.rich_message)) {
+        assert.ok(IDS.has(n.custom_emoji_id), 'unknown id ' + n.custom_emoji_id);
+      }
+    }
+  });
+
+  it('leaderboard shows the crown on rank 1 and the coin on the Points header', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    await startRound(game);
+    for (const user of [HOST, P2, P3]) await submitAnswer({ userId: user.id, text: 'x' });
+    let latest = await getGameById(game.gameId);
+    if (latest.state === STATES.ANSWERING) {
+      now = latest.phaseEndsAt + 1;
+      clock.now = () => now;
+      await endAnswer({ gameId: game.gameId, token: latest.phaseToken, round: latest.currentRound });
+    }
+    latest = await getGameById(game.gameId);
+    for (const user of [HOST, P2, P3]) {
+      if (user.id === latest.imposterId) continue;
+      await castVote({ gameId: game.gameId, voterId: user.id, targetId: latest.imposterId, round: latest.currentRound });
+    }
+    latest = await getGameById(game.gameId);
+    if (latest.state === STATES.VOTING) {
+      now = latest.phaseEndsAt + 1;
+      clock.now = () => now;
+      await endVote({ gameId: game.gameId, token: latest.phaseToken, round: latest.currentRound });
+    }
+    await dispatchMessage(groupMessage(HOST, '/leaderboard'));
+    const lb = richCalls().find((c) => JSON.stringify(c.params.rich_message).includes('leaderboard'));
+    assert.ok(lb, 'expected leaderboard rich message');
+    const blocks = lb.params.rich_message.blocks;
+    assert.deepEqual(blocks.find((b) => b.type === 'heading').text[0], richEmoji('trophy'));
+    const rows = blocks.find((b) => b.type === 'table').cells;
+    assert.deepEqual(rows[0][2].text[0], richEmoji('coin'));
+    assert.deepEqual(rows[1][0].text[0], richEmoji('crown'));
+  });
+
+  it('HTML notices and the vote confirmation use <tg-emoji>, callback toasts stay plain', async () => {
+    const game = await lobby(1);
+    await joinGame({ gameId: game.gameId, user: HOST });
+    const joined = findCalls('sendMessage').find((c) => String(c.params?.text || '').includes('joined.'));
+    assert.ok(joined.params.text.startsWith(htmlEmoji('thumbsUp')));
+
+    await dispatchMessage(dm(STRANGER, '/startgame'));
+    const groupOnly = findCalls('sendMessage').find((c) => String(c.params?.text || '').includes('only works in a group'));
+    assert.ok(groupOnly.params.text.startsWith(htmlEmoji('blocked')));
+
+    const game2 = game;
+    for (const user of [P2, P3]) assert.equal((await joinGame({ gameId: game2.gameId, user })).ok, true);
+    await startVoting(game2, [HOST, P2, P3]);
+    const voting = await getGameById(game2.gameId);
+    const target = HOST.id;
+    await handleCallback({
+      id: 'cb-confirm',
+      from: P2,
+      data: 'vote:' + game2.gameId + ':1:' + target,
+      message: { message_id: 9, chat: { id: CHAT }, ephemeral_message_id: 77 },
+    });
+    const edit = [...findCalls('editEphemeralMessageText'), ...findCalls('editMessageText')].at(-1);
+    assert.ok(edit, 'expected vote confirmation edit');
+    assert.ok(edit.params.text.startsWith(htmlEmoji('thumbsUp')));
+    assert.ok(edit.params.text.includes('Voted for'));
+    for (const call of findCalls('answerCallbackQuery')) {
+      assert.equal(String(call.params?.text || '').includes('<tg-emoji'), false);
+    }
+  });
+
+  it('reactJoin tries the custom star reaction first', async () => {
+    const game = await lobby(1);
+    await joinGame({ gameId: game.gameId, user: HOST });
+    const reactions = findCalls('setMessageReaction');
+    assert.equal(reactions.length, 1);
+    assert.deepEqual(reactions[0].params.reaction, [{ type: 'custom_emoji', custom_emoji_id: iconId('star') }]);
+    assert.equal(reactions[0].params.message_id, game.joinMessageId ?? reactions[0].params.message_id);
+  });
+
+  it('reactJoin falls back to 🎉 when the custom emoji reaction is rejected', async () => {
+    const game = await lobby(1);
+    failApi('setMessageReaction', {
+      times: 1,
+      error: new BotApiError('REACTION_INVALID', { code: 400, method: 'setMessageReaction' }),
+    });
+    await joinGame({ gameId: game.gameId, user: HOST });
+    const reactions = findCalls('setMessageReaction');
+    assert.equal(reactions.length, 2);
+    assert.equal(reactions[0].params.reaction[0].type, 'custom_emoji');
+    assert.deepEqual(reactions[1].params.reaction, [{ type: 'emoji', emoji: '🎉' }]);
+    const { getPlayer } = await import('../tgcloud/lib/store.js');
+    assert.equal((await getPlayer(game.gameId, HOST.id)).active, true);
   });
 });

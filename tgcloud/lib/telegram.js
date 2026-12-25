@@ -1,6 +1,7 @@
 import { api, BotApiError } from 'sdk';
 import { ENABLE_WIDGETS, EFFECTS } from './config.js';
 import { rich } from './rich.js';
+import { iconId } from './emoji.js';
 
 export async function safeApi(method, params) {
   try {
@@ -129,6 +130,19 @@ export async function unpinMessage(chatId, messageId) {
 
 export async function reactJoin(chatId, messageId) {
   if (!messageId) return null;
+  // Prefer the AdaptivePixelEmoji star; custom emoji reactions only work when the
+  // chat allows them (or the emoji is already on the message), so fall back to 🎉.
+  let custom = null;
+  try {
+    custom = await safeApi('setMessageReaction', {
+      chat_id: chatId,
+      message_id: messageId,
+      reaction: [{ type: 'custom_emoji', custom_emoji_id: iconId('star') }],
+    });
+  } catch (err) {
+    console.warn('custom emoji reaction failed', err?.description || err?.message);
+  }
+  if (custom) return custom;
   return safeApi('setMessageReaction', {
     chat_id: chatId,
     message_id: messageId,
