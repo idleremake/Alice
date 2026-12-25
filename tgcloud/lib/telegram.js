@@ -24,7 +24,7 @@ export async function sendHtml(chatId, text, extra = {}) {
 }
 
 export async function sendRich(chatId, blocks, extra = {}) {
-  const { fallback_text, ...apiExtra } = extra;
+  const { fallback_text, fallback_reply_markup, ...apiExtra } = extra;
   try {
     return await api.sendRichMessage({
       chat_id: chatId,
@@ -34,7 +34,9 @@ export async function sendRich(chatId, blocks, extra = {}) {
   } catch (err) {
     if (err instanceof BotApiError) {
       console.warn('sendRichMessage failed, falling back to HTML', err.description);
-      return sendHtml(chatId, fallback_text || 'Alice update', apiExtra);
+      const htmlExtra = { ...apiExtra };
+      if (fallback_reply_markup) htmlExtra.reply_markup = fallback_reply_markup;
+      return sendHtml(chatId, fallback_text || 'Alice update', htmlExtra);
     }
     throw err;
   }
