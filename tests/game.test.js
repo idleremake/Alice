@@ -346,8 +346,8 @@ describe('answers and votes', () => {
 });
 
 describe('no-repeat questions and imposters', () => {
-  it('ships a fresh starter bank of 120–140 unique pairs', () => {
-    assert.ok(STARTER_QUESTIONS.length >= 120 && STARTER_QUESTIONS.length <= 140);
+  it('ships a fresh starter bank of 200 unique pairs', () => {
+    assert.equal(STARTER_QUESTIONS.length, 200);
     const prompts = STARTER_QUESTIONS.flatMap((q) => [q.question, q.imposterQuestion]);
     assert.equal(new Set(prompts).size, prompts.length);
     const cats = new Set(STARTER_QUESTIONS.map((q) => q.category));
