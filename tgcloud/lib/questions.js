@@ -84,6 +84,7 @@ export async function disableQuestion(id) {
 }
 
 export async function listQuestions(category) {
+  await seedStarterQuestions();
   if (category) {
     return db.select().from(questions)
       .where(and(eq(questions.enabled, true), eq(questions.category, category)))
