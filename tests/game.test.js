@@ -346,8 +346,13 @@ describe('no-repeat questions and imposters', () => {
     const prompts = STARTER_QUESTIONS.flatMap((q) => [q.question, q.imposterQuestion]);
     assert.equal(new Set(prompts).size, prompts.length);
     const cats = new Set(STARTER_QUESTIONS.map((q) => q.category));
-    for (const cat of ['habits', 'food', 'travel', 'group', 'takes', 'media', 'school', 'hypothetical', 'latenight', 'numbers']) {
+    for (const cat of ['chat', 'hangouts', 'food', 'media', 'drama', 'roast', 'nights', 'school', 'quirks']) {
       assert.ok(cats.has(cat), cat);
+    }
+    const groupish = /(this group|this chat|one of us|this friend group|hangout)/i;
+    for (const prompt of prompts) {
+      assert.match(prompt, groupish);
+      assert.equal(prompt.includes('[person]'), false);
     }
   });
 

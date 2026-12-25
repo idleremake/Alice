@@ -46,8 +46,8 @@ export async function pickQuestion(usedIds) {
     return {
       id: 0,
       category: 'fallback',
-      question: "What's a tiny ritual that makes a weekday feel easier?",
-      imposterQuestion: "What's a tiny ritual that makes a weekend feel slower?",
+      question: 'Who in this group is always the last to show up?',
+      imposterQuestion: 'Who in this group is always the first to arrive?',
     };
   }
   return pool[Math.floor(Math.random() * pool.length)];
