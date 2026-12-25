@@ -15,3 +15,7 @@ export async function withLock(key, ttl, fn) {
 export async function markOnce(key, ttl = 3600) {
   return cache.add(key, 1, { ttl });
 }
+
+export async function clearOnce(key) {
+  return cache.delete(key);
+}

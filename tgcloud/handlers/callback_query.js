@@ -21,11 +21,21 @@ export default async function (query) {
   if (data.startsWith('vote:')) {
     const parts = data.split(':');
     const gameId = parts[1];
-    const targetId = Number(parts[2]);
+    const round = Number(parts[2]);
+    const targetId = Number(parts[3]);
+    if (!gameId || parts.length < 4 || !Number.isFinite(round) || !Number.isFinite(targetId)) {
+      await api.answerCallbackQuery({
+        callback_query_id: query.id,
+        text: 'That vote button is out of date.',
+        show_alert: true,
+      });
+      return;
+    }
     const result = await castVote({
       gameId,
       voterId: query.from.id,
       targetId,
+      round,
     });
 
     if (result.ok) {
@@ -52,6 +62,7 @@ export default async function (query) {
       no_answer: "You didn't submit an answer, so you don't get to vote.",
       not_in: "You're not in this game.",
       invalid_target: 'That player is not in this game.',
+      stale: 'That vote is from an old round.',
     };
     await api.answerCallbackQuery({
       callback_query_id: query.id,
