@@ -14,7 +14,7 @@ This rewrite runs as a **Telegram Serverless** project: plain JavaScript modules
 6. Results drop when everyone has voted or the vote timer ends. A tie goes to the players; the imposter wins a round only when they receive strictly fewer votes than a single most-voted player.
 7. Rounds repeat without repeating a question or an imposter while unused ones remain. Then Alice posts the summary and updates group and global leaderboards.
 
-The starter bank has **135** question pairs about this group and its members: chat habits, hangouts, food and money, music/movies/games, drama, roasting and loyalty, nights out, school/work vibes, and inside quirks. Both sides of a pair expect the same kind of answer, usually a member's name. Sudo users can add custom pairs with `/addquestion`. After a bank update, the next seed replaces old starter rows and leaves custom questions alone.
+The starter bank has **126** question pairs about shared group lore: running jokes, one-time incidents, catchphrases, traditions, cursed photos, and stories only this friend group would know. Both sides of a pair expect the same kind of answer. Sudo users can add custom pairs with `/addquestion`. After a bank update, the next seed replaces old starter rows and leaves custom questions alone.
 
 Minimum **3 players**. Default **3 rounds** (max 10).
 

@@ -341,17 +341,19 @@ describe('answers and votes', () => {
 });
 
 describe('no-repeat questions and imposters', () => {
-  it('ships a fresh starter bank of 120–150 unique pairs', () => {
-    assert.ok(STARTER_QUESTIONS.length >= 120 && STARTER_QUESTIONS.length <= 150);
+  it('ships a fresh starter bank of 120–140 unique pairs', () => {
+    assert.ok(STARTER_QUESTIONS.length >= 120 && STARTER_QUESTIONS.length <= 140);
     const prompts = STARTER_QUESTIONS.flatMap((q) => [q.question, q.imposterQuestion]);
     assert.equal(new Set(prompts).size, prompts.length);
     const cats = new Set(STARTER_QUESTIONS.map((q) => q.category));
-    for (const cat of ['chat', 'hangouts', 'food', 'media', 'drama', 'roast', 'nights', 'school', 'quirks']) {
+    for (const cat of ['jokes', 'quotes', 'people', 'trips', 'media', 'lore', 'receipts', 'stories']) {
       assert.ok(cats.has(cat), cat);
     }
-    const groupish = /(this group|this chat|one of us|this friend group|hangout)/i;
+    const loreish = /(this group|this chat|hangout|trip|group event|group photo|group chat)/i;
+    const banned = /(always the last|replies to messages within|worst taste in music|orders the exact same|always late)/i;
     for (const prompt of prompts) {
-      assert.match(prompt, groupish);
+      assert.match(prompt, loreish);
+      assert.doesNotMatch(prompt, banned);
       assert.equal(prompt.includes('[person]'), false);
     }
   });

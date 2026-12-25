@@ -46,8 +46,8 @@ export async function pickQuestion(usedIds) {
     return {
       id: 0,
       category: 'fallback',
-      question: 'Who in this group is always the last to show up?',
-      imposterQuestion: 'Who in this group is always the first to arrive?',
+      question: "What's the running joke about someone in this group that started from one incident nobody lets them forget?",
+      imposterQuestion: "What's the funniest excuse someone in this group actually used to bail on plans?",
     };
   }
   return pool[Math.floor(Math.random() * pool.length)];
