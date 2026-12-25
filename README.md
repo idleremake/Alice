@@ -1,4 +1,4 @@
-# Alice V2
+# Alice
 
 A social deduction party game for Telegram. Everyone gets the same question — except one player, the imposter, who gets a slightly different one. Answers go public, the group votes, and Alice keeps score.
 

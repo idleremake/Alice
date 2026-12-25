@@ -1,5 +1,5 @@
 {
-  // Alice V2 — Telegram Serverless project.
+  // Alice — Telegram Serverless project.
   // Schedules are the full set: removing this block would leave deployed
   // schedules unmanaged, so keep it even if you only change cron times.
   "schedules": {

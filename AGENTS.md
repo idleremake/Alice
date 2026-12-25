@@ -1,4 +1,4 @@
-# Alice V2 — agent notes
+# Alice — agent notes
 
 Telegram Serverless bot. Only `.js` under `tgcloud/` is deployed.
 
