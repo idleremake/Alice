@@ -1,0 +1,14 @@
+{
+  "name": "alice-v2",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Alice V2 — Telegram Serverless imposter party-game bot",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --import ./tests/register.mjs --test tests/game.test.js",
+    "deploy": "npx tgcloud push"
+  }
+}
