@@ -2,7 +2,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   resetMock, getQueuedTasks, findCalls, setChatMember, getApiCalls, blockRichDm, failApi,
-  BotApiError,
+  failEphemeralRichMessages, failEphemeralHtmlMessages, BotApiError,
 } from './mock-sdk.js';
 import { clock } from '../tgcloud/lib/clock.js';
 import { db } from './mock-sdk.js';
@@ -501,6 +501,33 @@ function richVoteButtons(call) {
   return blocks.filter((b) => b.type === 'buttons');
 }
 
+function isVotePromptText(call) {
+  const blocks = call.params?.rich_message?.blocks || [];
+  if (blocks.some((b) => String(b.text || '').includes("Who's the imposter"))) return true;
+  return String(call.params?.text || '').includes("Who's the imposter");
+}
+
+function ephemeralVoteRichCalls(users) {
+  return findCalls('sendRichMessage').filter((c) =>
+    c.params.chat_id === CHAT
+    && c.params.ephemeral_message_parameters
+    && isVotePromptText(c)
+    && users.some((u) => u.id === c.params.ephemeral_message_parameters.receiver_user_id),
+  );
+}
+
+function dmVoteCalls(users) {
+  return getApiCalls().filter((c) =>
+    (c.method === 'sendRichMessage' || c.method === 'sendMessage')
+    && users.some((u) => u.id === c.params.chat_id)
+    && isVotePromptText(c),
+  );
+}
+
+function keyboardVotePayloads(markup) {
+  return (markup?.inline_keyboard || []).flatMap((row) => row.map((b) => b.callback_data));
+}
+
 describe('bug fixes', () => {
   it('retries endVote after a posting failure instead of locking the round', async () => {
     const game = await lobby(1);
@@ -649,6 +676,106 @@ describe('bug fixes', () => {
     assert.equal(after.every((r) => r.caught), true);
   });
 
+  it('sends each vote prompt as an ephemeral group message, not a player DM', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    await startVoting(game, [HOST, P2, P3]);
+
+    const voteCalls = ephemeralVoteRichCalls([HOST, P2, P3]);
+    assert.equal(voteCalls.length, 3);
+    const receivers = voteCalls.map((c) => c.params.ephemeral_message_parameters.receiver_user_id).sort();
+    assert.deepEqual(receivers, [HOST.id, P2.id, P3.id].sort());
+    for (const call of voteCalls) {
+      assert.equal(call.params.chat_id, CHAT);
+      assert.equal(call.params.reply_markup, undefined);
+      const labels = richVoteButtons(call).flatMap((row) => row.buttons.map((b) => b.callback_data));
+      assert.ok(labels.every((data) => data.startsWith(`vote:${game.gameId}:1:`)));
+    }
+    assert.equal(dmVoteCalls([HOST, P2, P3]).length, 0);
+  });
+
+  it('falls back to ephemeral HTML vote prompts when sendRichMessage fails', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    failEphemeralRichMessages();
+    await startVoting(game, [HOST, P2, P3]);
+
+    assert.equal(ephemeralVoteRichCalls([HOST, P2, P3]).length, 3);
+    const htmlVotes = findCalls('sendMessage').filter((c) =>
+      c.params.chat_id === CHAT
+      && c.params.ephemeral_message_parameters
+      && isVotePromptText(c),
+    );
+    assert.equal(htmlVotes.length, 3);
+    for (const call of htmlVotes) {
+      assert.equal(call.params.chat_id, CHAT);
+      assert.ok([HOST.id, P2.id, P3.id].includes(call.params.ephemeral_message_parameters.receiver_user_id));
+      const labels = keyboardVotePayloads(call.params.reply_markup);
+      assert.equal(labels.length, 2);
+      assert.ok(labels.every((data) => data.startsWith(`vote:${game.gameId}:1:`)));
+    }
+    assert.equal(dmVoteCalls([HOST, P2, P3]).length, 0);
+  });
+
+  it('falls back to a DM vote prompt only after ephemeral HTML send also fails', async () => {
+    const extras = Array.from({ length: 7 }, (_, i) => ({
+      id: 21 + i,
+      first_name: `P${21 + i}`,
+    }));
+    const users = [HOST, P2, P3, ...extras];
+    const game = await lobby(1);
+    await fillLobbyUsers(game, users);
+    failEphemeralRichMessages();
+    failEphemeralHtmlMessages();
+    await startVoting(game, users);
+
+    const htmlVotes = findCalls('sendMessage').filter((c) =>
+      c.params.ephemeral_message_parameters && isVotePromptText(c),
+    );
+    assert.equal(htmlVotes.length, users.length);
+    const dmVotes = dmVoteCalls(users);
+    assert.equal(dmVotes.length, users.length);
+    for (const call of dmVotes) {
+      assert.equal(call.method, 'sendMessage');
+      assert.equal(call.params.ephemeral_message_parameters, undefined);
+      const rows = call.params.reply_markup?.inline_keyboard || [];
+      assert.ok(rows.length >= 2, 'expected more than one DM vote button row');
+      assert.ok(rows.every((row) => row.length <= 8));
+      const labels = keyboardVotePayloads(call.params.reply_markup);
+      assert.equal(labels.length, 9);
+      assert.ok(labels.every((data) => data.startsWith(`vote:${game.gameId}:1:`)));
+    }
+  });
+
+  it('confirms a vote from an ephemeral group button without sending a DM', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    await startVoting(game, [HOST, P2, P3]);
+    const before = findCalls('sendMessage').filter((c) => c.params.chat_id === HOST.id).length;
+
+    await handleCallback({
+      id: 'cb-eph',
+      from: HOST,
+      data: `vote:${game.gameId}:1:${P2.id}`,
+      message: {
+        message_id: 0,
+        ephemeral_message_id: 77,
+        chat: { id: CHAT, type: 'supergroup' },
+      },
+    });
+
+    const stored = await db.select().from(votes).all();
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].voterId, HOST.id);
+    assert.equal(stored[0].targetId, P2.id);
+    const edits = findCalls('editEphemeralMessageText');
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0].params.chat_id, CHAT);
+    assert.equal(edits[0].params.receiver_user_id, HOST.id);
+    assert.equal(edits[0].params.ephemeral_message_id, 77);
+    assert.equal(findCalls('sendMessage').filter((c) => c.params.chat_id === HOST.id).length, before);
+  });
+
   it('splits rich vote buttons across rows of up to 8 for large groups', async () => {
     const extras = Array.from({ length: 7 }, (_, i) => ({
       id: 21 + i,
@@ -660,12 +787,10 @@ describe('bug fixes', () => {
     await fillLobbyUsers(game, users);
     await startVoting(game, users);
 
-    const voteCalls = findCalls('sendRichMessage').filter((c) =>
-      users.some((u) => u.id === c.params.chat_id)
-      && (c.params.rich_message?.blocks || []).some((b) => String(b.text || '').includes("Who's the imposter")),
-    );
+    const voteCalls = ephemeralVoteRichCalls(users);
     assert.equal(voteCalls.length, 10);
     for (const call of voteCalls) {
+      assert.equal(call.params.chat_id, CHAT);
       const rows = richVoteButtons(call);
       assert.ok(rows.length >= 2, 'expected more than one rich button row');
       const labels = rows.flatMap((row) => row.buttons.map((b) => b.callback_data));
@@ -673,6 +798,35 @@ describe('bug fixes', () => {
       assert.ok(rows.every((row) => row.buttons.length <= 8));
       assert.ok(labels.every((data) => data.startsWith(`vote:${game.gameId}:1:`)));
     }
+    assert.equal(dmVoteCalls(users).length, 0);
+  });
+
+  it('splits HTML fallback vote buttons across rows of up to 8 for large groups', async () => {
+    const extras = Array.from({ length: 7 }, (_, i) => ({
+      id: 21 + i,
+      first_name: `P${21 + i}`,
+    }));
+    const users = [HOST, P2, P3, ...extras];
+    const game = await lobby(1);
+    await fillLobbyUsers(game, users);
+    failEphemeralRichMessages();
+    await startVoting(game, users);
+
+    const htmlVotes = findCalls('sendMessage').filter((c) =>
+      c.params.chat_id === CHAT
+      && c.params.ephemeral_message_parameters
+      && isVotePromptText(c),
+    );
+    assert.equal(htmlVotes.length, 10);
+    for (const call of htmlVotes) {
+      const rows = call.params.reply_markup?.inline_keyboard || [];
+      assert.ok(rows.length >= 2, 'expected more than one HTML vote button row');
+      assert.ok(rows.every((row) => row.length <= 8));
+      const labels = keyboardVotePayloads(call.params.reply_markup);
+      assert.equal(labels.length, 9);
+      assert.ok(labels.every((data) => data.startsWith(`vote:${game.gameId}:1:`)));
+    }
+    assert.equal(dmVoteCalls(users).length, 0);
   });
 
   it('drops a player whose question DM fails and re-picks the imposter when needed', async () => {

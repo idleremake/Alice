@@ -79,27 +79,33 @@ export async function sendEphemeral(chatId, userId, text, extra = {}) {
       ...(extra.callback_query_id ? { callback_query_id: extra.callback_query_id } : {}),
     },
   };
+  if (extra.reply_markup) params.reply_markup = extra.reply_markup;
   try {
     return await api.sendMessage(params);
   } catch (err) {
     if (err instanceof BotApiError) {
-      return sendDm(userId, text);
+      return sendDm(userId, text, extra);
     }
     throw err;
   }
 }
 
 export async function sendEphemeralRich(chatId, userId, blocks, extra = {}) {
+  const { fallback_text, fallback_reply_markup, reply_markup, ...apiExtra } = extra;
   try {
     return await api.sendRichMessage({
       chat_id: chatId,
       rich_message: rich(blocks),
       ephemeral_message_parameters: { receiver_user_id: userId },
-      fallback_text: extra.fallback_text,
+      ...apiExtra,
+      ...(reply_markup ? { reply_markup } : {}),
     });
   } catch (err) {
     if (err instanceof BotApiError) {
-      return sendEphemeral(chatId, userId, extra.fallback_text || 'Status');
+      console.warn('sendRichMessage failed, falling back to ephemeral HTML', err.description);
+      return sendEphemeral(chatId, userId, fallback_text || 'Status', {
+        reply_markup: fallback_reply_markup || reply_markup,
+      });
     }
     throw err;
   }

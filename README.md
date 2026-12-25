@@ -32,7 +32,7 @@
 2. Players tap **Join Game** and confirm in Alice's DM. A player can be in only one active game at a time.
 3. When the join window closes (or the host force-starts), Alice DMs each player their question.
 4. Players reply in DM. Alice announces each submission. The answer phase ends as soon as every active player has answered, or when the timer runs out.
-5. Answers appear in the group as a rich table. Each player who answered gets a vote menu in DM.
+5. Answers appear in the group as a rich table. Each player who answered gets a private vote menu in the group via an ephemeral message.
 6. Results drop when everyone has voted or the vote timer ends. A tie goes to the players; the imposter wins a round only when they receive strictly fewer votes than a single most-voted player.
 7. Rounds repeat without repeating a question or an imposter while unused ones remain. Then Alice posts the summary and updates group and global leaderboards.
 

@@ -43,7 +43,7 @@ function helpBlocks() {
     heading('Alice — Social Deduction Game', 2),
     paragraph('Everyone gets the same question — except one person who gets a slightly different one. Answers go public. Players vote. The imposter just has to not get caught.'),
     expandableQuote([
-      paragraph('Game starts → players join via the pinned button → questions land in DMs → answers get collected → everything is revealed in the group → voting opens in DM → results drop → repeat.'),
+      paragraph('Game starts → players join via the pinned button → questions land in DMs → answers get collected → everything is revealed in the group → voting happens privately in the group via ephemeral messages → results drop → repeat.'),
     ], 'How a round goes'),
     table([
       [cell('Command', { header: true }), cell('Who', { header: true }), cell('What', { header: true })],

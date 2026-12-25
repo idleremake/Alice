@@ -113,6 +113,8 @@ const dmBlocked = new Set();
 const richDmBlocked = new Set();
 const dmSendCount = new Map();
 const apiFailures = new Map();
+let failEphemeralRich = false;
+let failEphemeralSend = false;
 
 function registerTable(t) {
   if (!tables.has(t.name)) {
@@ -360,16 +362,27 @@ export const api = new Proxy({}, {
       if (method === 'sendMessage' && richDmBlocked.has(params.chat_id) && (dmSendCount.get(params.chat_id) || 0) >= 1) {
         throw new BotApiError('Forbidden: bot was blocked by the user', { code: 403, method });
       }
+      if (method === 'sendRichMessage' && failEphemeralRich && params.ephemeral_message_parameters) {
+        throw new BotApiError('rich ephemeral messages unavailable', { code: 400, method });
+      }
+      if (method === 'sendMessage' && failEphemeralSend && params.ephemeral_message_parameters) {
+        throw new BotApiError('ephemeral sendMessage unavailable', { code: 400, method });
+      }
       if (method === 'sendMessage' || method === 'sendRichMessage') {
         if (method === 'sendMessage') {
           dmSendCount.set(params.chat_id, (dmSendCount.get(params.chat_id) || 0) + 1);
         }
         messageSeq += 1;
-        return {
-          message_id: messageSeq,
+        const sent = {
+          message_id: params.ephemeral_message_parameters ? 0 : messageSeq,
           chat: { id: params.chat_id },
           date: Math.floor(Date.now() / 1000),
         };
+        if (params.ephemeral_message_parameters) {
+          sent.ephemeral_message_id = messageSeq;
+          sent.receiver_user = { id: params.ephemeral_message_parameters.receiver_user_id };
+        }
+        return sent;
       }
       if (method === 'editMessageText') {
         return { message_id: params.message_id, chat: { id: params.chat_id } };
@@ -441,6 +454,8 @@ export function resetMock() {
   richDmBlocked.clear();
   dmSendCount.clear();
   apiFailures.clear();
+  failEphemeralRich = false;
+  failEphemeralSend = false;
   messageSeq = 100;
 }
 
@@ -457,6 +472,8 @@ export function failApi(method, { times = 1, error } = {}) {
     error: error || new Error(`${method} failed`),
   });
 }
+export function failEphemeralRichMessages() { failEphemeralRich = true; }
+export function failEphemeralHtmlMessages() { failEphemeralSend = true; }
 export function findCalls(method) { return apiCalls.filter((c) => c.method === method); }
 
 export { BotApiError, TaskError };
