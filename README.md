@@ -1,15 +1,15 @@
-<p align="center"><img src="alice-logo.png" width="88" height="88" alt="Alice bot icon" /></p>
+﻿<p align="center"><img src="alice-logo.png" width="88" height="88" alt="Alice bot icon" /></p>
 
 <h1 align="center">Alice</h1>
 
 <p align="center"><em>your game host, whether you like it or not.</em></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Telegram-Serverless-381E72?style=for-the-badge" alt="Telegram Serverless" />
+  <img src="https://img.shields.io/badge/Telegram-Serverless-1C1B19?style=for-the-badge" alt="Telegram Serverless" />
   <img src="https://img.shields.io/badge/126%20Group--Lore-Questions-1C1B19?style=for-the-badge" alt="126 Group-Lore Questions" />
-  <img src="https://img.shields.io/badge/Bot%20API-10.5-FF4F5E?style=for-the-badge" alt="Bot API 10.5" />
-  <a href="https://t.me/monarchsama"><img src="https://img.shields.io/badge/Support-t.me%2Fmonarchsama-5B4B8A?style=for-the-badge" alt="Support" /></a>
-  <img src="https://img.shields.io/badge/Version-v2.0.0-381E72?style=for-the-badge" alt="Version v2.0.0" />
+  <img src="https://img.shields.io/badge/Bot%20API-10.5-FF4B33?style=for-the-badge" alt="Bot API 10.5" />
+  <a href="https://t.me/monarchsama"><img src="https://img.shields.io/badge/Support-t.me%2Fmonarchsama-2B2A28?style=for-the-badge" alt="Support" /></a>
+  <img src="https://img.shields.io/badge/Version-v2.0.0-1C1B19?style=for-the-badge" alt="Version v2.0.0" />
 </p>
 
 <p align="center">
@@ -101,7 +101,7 @@ npm test
 ### Layout
 
 ```text
-alice-logo.png   # bot icon & logo (Material 3 Expressive)
+alice-logo.png   # bot icon & logo (black speech-bubble emblem)
 tgcloud.jsonc    # schedules (phase watchdog, stale-game cleanup)
 tgcloud/
   schema.js      # SQLite tables (no foreign keys; integrity is enforced in code)
@@ -114,5 +114,5 @@ tests/           # node --test with a mocked SDK
 ### Support
 
 <p>
-  <a href="https://t.me/monarchsama"><img src="https://img.shields.io/badge/Support-t.me%2Fmonarchsama-381E72?style=for-the-badge" alt="Support" /></a>
+  <a href="https://t.me/monarchsama"><img src="https://img.shields.io/badge/Support-t.me%2Fmonarchsama-1C1B19?style=for-the-badge" alt="Support" /></a>
 </p>
