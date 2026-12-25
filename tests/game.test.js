@@ -14,6 +14,7 @@ import { dispatchMessage } from '../tgcloud/lib/commands.js';
 import handleCallback from '../tgcloud/handlers/callback_query.js';
 import { ANSWER_MAX_CHARS, STATES } from '../tgcloud/lib/config.js';
 import { seedStarterQuestions, pickQuestion, pickImposter } from '../tgcloud/lib/questions.js';
+import { STARTER_QUESTIONS } from '../tgcloud/lib/questions-bank.js';
 
 const CHAT = -1001;
 const HOST = { id: 11, first_name: 'Host', username: 'host' };
@@ -340,6 +341,16 @@ describe('answers and votes', () => {
 });
 
 describe('no-repeat questions and imposters', () => {
+  it('ships a fresh starter bank of 120–150 unique pairs', () => {
+    assert.ok(STARTER_QUESTIONS.length >= 120 && STARTER_QUESTIONS.length <= 150);
+    const prompts = STARTER_QUESTIONS.flatMap((q) => [q.question, q.imposterQuestion]);
+    assert.equal(new Set(prompts).size, prompts.length);
+    const cats = new Set(STARTER_QUESTIONS.map((q) => q.category));
+    for (const cat of ['habits', 'food', 'travel', 'group', 'takes', 'media', 'school', 'hypothetical', 'latenight', 'numbers']) {
+      assert.ok(cats.has(cat), cat);
+    }
+  });
+
   it('does not reuse a question or imposter while unused ones remain', async () => {
     await seedStarterQuestions();
     const q1 = await pickQuestion([]);

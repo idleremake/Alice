@@ -115,3 +115,8 @@ export const sudoUsers = table('sudo_users', {
   userId: integer('user_id').primaryKey(),
   addedAt: integer('added_at').notNull(),
 });
+
+export const bankMeta = table('bank_meta', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+});

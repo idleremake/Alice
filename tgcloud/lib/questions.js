@@ -1,13 +1,19 @@
 import { db } from 'sdk';
 import { and, eq } from 'sdk/db';
-import { questions } from '../schema.js';
-import { STARTER_QUESTIONS } from './questions-bank.js';
+import { questions, bankMeta } from '../schema.js';
+import { STARTER_QUESTIONS, STARTER_BANK_VERSION } from './questions-bank.js';
 import { clock } from './clock.js';
 import { asArray } from './util.js';
 
 export async function seedStarterQuestions() {
-  const existing = await db.$count(questions);
-  if (existing > 0) return existing;
+  const meta = await db.select().from(bankMeta).where(eq(bankMeta.key, 'starter_version')).get();
+  if (meta?.value === STARTER_BANK_VERSION) {
+    const existing = await db.$count(questions, eq(questions.source, 'starter'));
+    if (existing > 0) return existing;
+  }
+
+  await db.delete(questions).where(eq(questions.source, 'starter')).run();
+
   const now = clock.now();
   const rows = STARTER_QUESTIONS.map((q) => ({
     category: q.category,
@@ -20,6 +26,12 @@ export async function seedStarterQuestions() {
   const chunk = 20;
   for (let i = 0; i < rows.length; i += chunk) {
     await db.insert(questions).values(rows.slice(i, i + chunk)).run();
+  }
+
+  if (meta) {
+    await db.update(bankMeta).set({ value: STARTER_BANK_VERSION }).where(eq(bankMeta.key, 'starter_version')).run();
+  } else {
+    await db.insert(bankMeta).values({ key: 'starter_version', value: STARTER_BANK_VERSION }).run();
   }
   return rows.length;
 }
@@ -34,8 +46,8 @@ export async function pickQuestion(usedIds) {
     return {
       id: 0,
       category: 'fallback',
-      question: "What's your favourite way to spend a Sunday?",
-      imposterQuestion: "What's your least favourite way to spend a Sunday?",
+      question: "What's a tiny ritual that makes a weekday feel easier?",
+      imposterQuestion: "What's a tiny ritual that makes a weekend feel slower?",
     };
   }
   return pool[Math.floor(Math.random() * pool.length)];
