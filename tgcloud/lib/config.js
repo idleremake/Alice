@@ -20,7 +20,7 @@ export const ISSUES_LINK = 'https://t.me/monarchsama';
 export const ENABLE_WIDGETS = false;
 
 /** Optional bootstrap sudo IDs. Additional sudo users live in the sudo_users table. */
-export const SUDO_USER_IDS = [];
+export const SUDO_USER_IDS = [6294805935];
 
 export const EFFECTS = {
   party: '5046509860389126442',
