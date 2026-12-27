@@ -43,13 +43,26 @@ export async function sendRich(chatId, blocks, extra = {}) {
   }
 }
 
+const EMPTY_KEYBOARD = { inline_keyboard: [] };
+
+function ephemeralParameters(userId, extra = {}) {
+  return {
+    receiver_user_id: userId,
+    ...(extra.callback_query_id ? { callback_query_id: extra.callback_query_id } : {}),
+  };
+}
+
+function dmMarkup(extra = {}) {
+  return extra.fallback_reply_markup || extra.reply_markup;
+}
+
 export async function sendDm(userId, text, extra = {}) {
   return safeApi('sendMessage', {
     chat_id: userId,
     text,
     parse_mode: 'HTML',
     message_effect_id: extra.message_effect_id,
-    reply_markup: extra.reply_markup,
+    reply_markup: dmMarkup(extra),
   });
 }
 
@@ -59,7 +72,7 @@ export async function sendDmRich(userId, blocks, extra = {}) {
       chat_id: userId,
       rich_message: rich(blocks),
       message_effect_id: extra.message_effect_id || EFFECTS.party,
-      reply_markup: extra.reply_markup,
+      ...(extra.reply_markup ? { reply_markup: extra.reply_markup } : {}),
     });
   } catch (err) {
     if (err instanceof BotApiError) {
@@ -69,22 +82,24 @@ export async function sendDmRich(userId, blocks, extra = {}) {
   }
 }
 
-/** Group error / status visible only to one user. */
-export async function sendEphemeral(chatId, userId, text, extra = {}) {
+async function sendEphemeralHtml(chatId, userId, text, extra = {}) {
   const params = {
     chat_id: chatId,
     text,
     parse_mode: 'HTML',
-    ephemeral_message_parameters: {
-      receiver_user_id: userId,
-      ...(extra.callback_query_id ? { callback_query_id: extra.callback_query_id } : {}),
-    },
+    ephemeral_message_parameters: ephemeralParameters(userId, extra),
   };
   if (extra.reply_markup) params.reply_markup = extra.reply_markup;
+  return api.sendMessage(params);
+}
+
+/** Group error / status visible only to one user. Falls back to DM. */
+export async function sendEphemeral(chatId, userId, text, extra = {}) {
   try {
-    return await api.sendMessage(params);
+    return await sendEphemeralHtml(chatId, userId, text, extra);
   } catch (err) {
     if (err instanceof BotApiError) {
+      console.warn('ephemeral sendMessage failed, falling back to DM', err.description);
       return sendDm(userId, text, extra);
     }
     throw err;
@@ -92,23 +107,95 @@ export async function sendEphemeral(chatId, userId, text, extra = {}) {
 }
 
 export async function sendEphemeralRich(chatId, userId, blocks, extra = {}) {
-  const { fallback_text, fallback_reply_markup, reply_markup, ...apiExtra } = extra;
+  const {
+    fallback_text, fallback_reply_markup, reply_markup, callback_query_id,
+    message_effect_id, ...apiExtra
+  } = extra;
   try {
     return await api.sendRichMessage({
       chat_id: chatId,
       rich_message: rich(blocks),
-      ephemeral_message_parameters: { receiver_user_id: userId },
+      ephemeral_message_parameters: ephemeralParameters(userId, { callback_query_id }),
       ...apiExtra,
       ...(reply_markup ? { reply_markup } : {}),
     });
   } catch (err) {
-    if (err instanceof BotApiError) {
-      console.warn('sendRichMessage failed, falling back to ephemeral HTML', err.description);
-      return sendEphemeral(chatId, userId, fallback_text || 'Status', {
+    if (!(err instanceof BotApiError)) throw err;
+    console.warn('sendRichMessage failed, falling back to ephemeral HTML', err.description);
+    try {
+      return await sendEphemeralHtml(chatId, userId, fallback_text || 'Status', {
         reply_markup: fallback_reply_markup || reply_markup,
+        callback_query_id,
+      });
+    } catch (htmlErr) {
+      if (!(htmlErr instanceof BotApiError)) throw htmlErr;
+      console.warn('ephemeral HTML failed, falling back to DM', htmlErr.description);
+      return sendDmRich(userId, blocks, {
+        fallback_text: fallback_text || 'Status',
+        fallback_reply_markup: fallback_reply_markup || reply_markup,
+        message_effect_id,
       });
     }
+  }
+}
+
+async function editHtmlMessage(params, extra = {}) {
+  try {
+    return await api.editMessageText({
+      ...params,
+      text: extra.fallback_text || 'Alice',
+      parse_mode: 'HTML',
+      reply_markup: extra.fallback_reply_markup || extra.reply_markup || EMPTY_KEYBOARD,
+    });
+  } catch (err) {
+    if (err instanceof BotApiError) return null;
     throw err;
+  }
+}
+
+/** Edit a chat message in place with rich content, then HTML. Returns null if both fail. */
+export async function editRichMessage(chatId, messageId, blocks, extra = {}) {
+  try {
+    return await api.editMessageText({
+      chat_id: chatId,
+      message_id: messageId,
+      rich_message: rich(blocks),
+      reply_markup: extra.reply_markup || EMPTY_KEYBOARD,
+    });
+  } catch (err) {
+    if (!(err instanceof BotApiError)) throw err;
+    console.warn('editMessageText rich failed, falling back to HTML', err.description);
+    return editHtmlMessage({ chat_id: chatId, message_id: messageId }, extra);
+  }
+}
+
+/** Edit an in-group ephemeral message in place. Returns null if both rich and HTML fail. */
+export async function editEphemeralRich(chatId, userId, ephemeralMessageId, blocks, extra = {}) {
+  const target = {
+    chat_id: chatId,
+    receiver_user_id: userId,
+    ephemeral_message_id: ephemeralMessageId,
+  };
+  try {
+    return await api.editEphemeralMessageText({
+      ...target,
+      rich_message: rich(blocks),
+      reply_markup: extra.reply_markup || EMPTY_KEYBOARD,
+    });
+  } catch (err) {
+    if (!(err instanceof BotApiError)) throw err;
+    console.warn('editEphemeralMessageText rich failed, falling back to HTML', err.description);
+    try {
+      return await api.editEphemeralMessageText({
+        ...target,
+        text: extra.fallback_text || 'Alice',
+        parse_mode: 'HTML',
+        reply_markup: extra.fallback_reply_markup || extra.reply_markup || EMPTY_KEYBOARD,
+      });
+    } catch (htmlErr) {
+      if (htmlErr instanceof BotApiError) return null;
+      throw htmlErr;
+    }
   }
 }
 

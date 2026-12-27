@@ -1,8 +1,8 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  resetMock, getQueuedTasks, findCalls, setChatMember, getApiCalls, blockRichDm, failApi,
-  failEphemeralRichMessages, failEphemeralHtmlMessages, BotApiError,
+  resetMock, getQueuedTasks, findCalls, setChatMember, getApiCalls, blockDm, failApi,
+  failEphemeralRichMessages, failEphemeralHtmlMessages, failEphemeralFor, BotApiError,
 } from './mock-sdk.js';
 import { clock } from '../tgcloud/lib/clock.js';
 import { db } from './mock-sdk.js';
@@ -737,12 +737,12 @@ describe('bug fixes', () => {
     const dmVotes = dmVoteCalls(users);
     assert.equal(dmVotes.length, users.length);
     for (const call of dmVotes) {
-      assert.equal(call.method, 'sendMessage');
+      assert.equal(call.method, 'sendRichMessage');
       assert.equal(call.params.ephemeral_message_parameters, undefined);
-      const rows = call.params.reply_markup?.inline_keyboard || [];
+      const rows = richVoteButtons(call);
       assert.ok(rows.length >= 2, 'expected more than one DM vote button row');
-      assert.ok(rows.every((row) => row.length <= 8));
-      const labels = keyboardVotePayloads(call.params.reply_markup);
+      assert.ok(rows.every((row) => row.buttons.length <= 8));
+      const labels = rows.flatMap((row) => row.buttons.map((b) => b.callback_data));
       assert.equal(labels.length, 9);
       assert.ok(labels.every((data) => data.startsWith(`vote:${game.gameId}:1:`)));
     }
@@ -830,13 +830,14 @@ describe('bug fixes', () => {
     assert.equal(dmVoteCalls(users).length, 0);
   });
 
-  it('drops a player whose question DM fails and re-picks the imposter when needed', async () => {
+  it('drops a player whose question delivery fails and re-picks the imposter when needed', async () => {
     const game = await lobby(1);
     await fillLobbyUsers(game, [HOST, P2, P3, P4]);
     const originalRandom = Math.random;
     Math.random = () => 0;
     try {
-      blockRichDm(HOST.id);
+      failEphemeralFor(HOST.id);
+      blockDm(HOST.id);
       await startRound(game);
     } finally {
       Math.random = originalRandom;
@@ -852,10 +853,11 @@ describe('bug fixes', () => {
     assert.equal(hostPlayer.find((p) => p.userId === HOST.id).active, false);
   });
 
-  it('ends cleanly when a failed question DM leaves fewer than 3 players', async () => {
+  it('ends cleanly when a failed question delivery leaves fewer than 3 players', async () => {
     const game = await lobby(1);
     await fillLobby(game);
-    blockRichDm(P3.id);
+    failEphemeralFor(P3.id);
+    blockDm(P3.id);
     await startRound(game);
     const current = await getGameById(game.gameId);
     assert.equal(current.state, STATES.ENDED);
@@ -1016,9 +1018,10 @@ describe('AdaptivePixelEmoji custom emojis', () => {
 
     await fillLobby(game);
     await startRound(game);
-    const question = richCalls().find((c) => c.params.chat_id === HOST.id
+    const question = richCalls().find((c) => c.params.chat_id === CHAT
+      && c.params.ephemeral_message_parameters?.receiver_user_id === HOST.id
       && JSON.stringify(c.params.rich_message).includes("Clock's ticking"));
-    assert.ok(question, 'expected question DM');
+    assert.ok(question, 'expected ephemeral question');
     const qNodes = collectCustomEmoji(question.params.rich_message.blocks);
     assert.ok(qNodes.some((n) => n.custom_emoji_id === iconId('pencil')));
     assert.ok(qNodes.some((n) => n.custom_emoji_id === iconId('hourglass')));
@@ -1166,5 +1169,301 @@ describe('AdaptivePixelEmoji custom emojis', () => {
     assert.deepEqual(reactions[1].params.reaction, [{ type: 'emoji', emoji: '🎉' }]);
     const { getPlayer } = await import('../tgcloud/lib/store.js');
     assert.equal((await getPlayer(game.gameId, HOST.id)).active, true);
+  });
+});
+
+function isQuestionPrompt(call) {
+  const blob = JSON.stringify(call.params?.rich_message || call.params?.text || '');
+  return blob.includes("Clock's ticking") || blob.includes('Open my DM to type your answer');
+}
+
+function ephemeralQuestionCalls(users) {
+  return getApiCalls().filter((c) =>
+    (c.method === 'sendRichMessage' || c.method === 'sendMessage')
+    && c.params.chat_id === CHAT
+    && c.params.ephemeral_message_parameters
+    && isQuestionPrompt(c)
+    && users.some((u) => u.id === c.params.ephemeral_message_parameters.receiver_user_id),
+  );
+}
+
+function dmQuestionCalls(users) {
+  return getApiCalls().filter((c) =>
+    (c.method === 'sendRichMessage' || c.method === 'sendMessage')
+    && users.some((u) => u.id === c.params.chat_id)
+    && !c.params.ephemeral_message_parameters
+    && isQuestionPrompt(c),
+  );
+}
+
+function publicGroupSends() {
+  return getApiCalls().filter((c) =>
+    (c.method === 'sendMessage' || c.method === 'sendRichMessage')
+    && c.params.chat_id === CHAT
+    && !c.params.ephemeral_message_parameters,
+  );
+}
+
+describe('ephemeral personal delivery', () => {
+  it('sends each secret question as an in-group ephemeral message with a DM jump button', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    await startRound(game);
+
+    const questions = findCalls('sendRichMessage').filter((c) =>
+      c.params.chat_id === CHAT
+      && c.params.ephemeral_message_parameters
+      && isQuestionPrompt(c),
+    );
+    assert.equal(questions.length, 3);
+    const receivers = questions.map((c) => c.params.ephemeral_message_parameters.receiver_user_id).sort();
+    assert.deepEqual(receivers, [HOST.id, P2.id, P3.id].sort());
+    for (const call of questions) {
+      const buttonBlock = (call.params.rich_message.blocks || []).find((b) => b.type === 'buttons');
+      assert.ok(buttonBlock, 'expected Answer in DM button');
+      assert.equal(buttonBlock.buttons[0].url, 'https://t.me/alice_v2_bot');
+    }
+    assert.equal(dmQuestionCalls([HOST, P2, P3]).length, 0);
+
+    const header = findCalls('sendMessage').find((c) =>
+      c.params.chat_id === CHAT
+      && !c.params.ephemeral_message_parameters
+      && String(c.params.text || '').includes('Round 1 of'),
+    );
+    assert.ok(header, 'round header stays public');
+  });
+
+  it('falls back to ephemeral HTML questions when rich ephemeral delivery fails', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    failEphemeralRichMessages();
+    await startRound(game);
+
+    const htmlQuestions = findCalls('sendMessage').filter((c) =>
+      c.params.chat_id === CHAT
+      && c.params.ephemeral_message_parameters
+      && isQuestionPrompt(c),
+    );
+    assert.equal(htmlQuestions.length, 3);
+    for (const call of htmlQuestions) {
+      assert.equal(call.params.reply_markup.inline_keyboard[0][0].url, 'https://t.me/alice_v2_bot');
+    }
+    assert.equal(dmQuestionCalls([HOST, P2, P3]).length, 0);
+    assert.equal((await listActivePlayers(game.gameId)).length, 3);
+  });
+
+  it('falls back to a DM question only after ephemeral HTML delivery also fails', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    failEphemeralRichMessages();
+    failEphemeralHtmlMessages();
+    await startRound(game);
+
+    assert.equal(dmQuestionCalls([HOST, P2, P3]).length, 3);
+    for (const call of dmQuestionCalls([HOST, P2, P3])) {
+      assert.equal(call.method, 'sendRichMessage');
+      const buttonBlock = (call.params.rich_message.blocks || []).find((b) => b.type === 'buttons');
+      assert.equal(buttonBlock.buttons[0].url, 'https://t.me/alice_v2_bot');
+    }
+    assert.equal((await getGameById(game.gameId)).state, STATES.ANSWERING);
+    assert.equal((await listActivePlayers(game.gameId)).length, 3);
+  });
+
+  it('keeps a player when ephemeral question delivery works even if their DM is blocked', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    blockDm(HOST.id);
+    await startRound(game);
+    const roster = await listActivePlayers(game.gameId);
+    assert.equal(roster.length, 3);
+    assert.ok(roster.some((p) => p.userId === HOST.id));
+    assert.equal((await getGameById(game.gameId)).state, STATES.ANSWERING);
+  });
+
+  it('falls back to DM when a single player cannot receive ephemeral questions', async () => {
+    const game = await lobby(1);
+    await fillLobby(game);
+    failEphemeralFor(P2.id);
+    await startRound(game);
+    assert.equal((await listActivePlayers(game.gameId)).some((p) => p.userId === P2.id), true);
+    assert.ok(dmQuestionCalls([P2]).length >= 1);
+    assert.equal(dmQuestionCalls([HOST, P3]).length, 0);
+  });
+
+  it('sends /help, /listquestions, and group command errors as ephemeral messages', async () => {
+    await dispatchMessage(groupMessage(HOST, '/help'));
+    const help = findCalls('sendRichMessage').find((c) =>
+      c.params.chat_id === CHAT
+      && c.params.ephemeral_message_parameters?.receiver_user_id === HOST.id
+      && JSON.stringify(c.params.rich_message).includes('Social Deduction Game'),
+    );
+    assert.ok(help, 'expected ephemeral /help');
+    assert.equal(findCalls('sendRichMessage').filter((c) =>
+      c.params.chat_id === CHAT && !c.params.ephemeral_message_parameters
+      && JSON.stringify(c.params.rich_message).includes('Social Deduction Game'),
+    ).length, 0);
+
+    await dispatchMessage(dm(HOST, '/help'));
+    const dmHelp = findCalls('sendRichMessage').find((c) =>
+      c.params.chat_id === HOST.id
+      && !c.params.ephemeral_message_parameters
+      && JSON.stringify(c.params.rich_message).includes('Social Deduction Game'),
+    );
+    assert.ok(dmHelp, 'DM /help stays a normal private message');
+
+    await db.insert(sudoUsers).values({ userId: HOST.id, addedAt: now }).run();
+    await dispatchMessage(groupMessage(HOST, '/listquestions'));
+    const listed = findCalls('sendRichMessage').find((c) =>
+      c.params.chat_id === CHAT
+      && c.params.ephemeral_message_parameters?.receiver_user_id === HOST.id
+      && JSON.stringify(c.params.rich_message).includes('Questions'),
+    );
+    assert.ok(listed, 'expected ephemeral /listquestions');
+
+    await dispatchMessage(groupMessage(STRANGER, '/extend 20'));
+    const denied = findCalls('sendMessage').find((c) =>
+      c.params.chat_id === CHAT
+      && c.params.ephemeral_message_parameters?.receiver_user_id === STRANGER.id
+      && String(c.params.text || '').includes('Nothing to extend'),
+    );
+    assert.ok(denied, 'expected ephemeral permission/validation error');
+  });
+
+  it('falls back to DM when a personal group command ephemeral reply fails', async () => {
+    failEphemeralRichMessages();
+    failEphemeralHtmlMessages();
+    await dispatchMessage(groupMessage(HOST, '/help'));
+    const dmHelp = findCalls('sendRichMessage').find((c) =>
+      c.params.chat_id === HOST.id
+      && !c.params.ephemeral_message_parameters
+      && JSON.stringify(c.params.rich_message).includes('Social Deduction Game'),
+    );
+    assert.ok(dmHelp, 'expected DM fallback for /help');
+
+    await dispatchMessage(groupMessage(STRANGER, '/startgame 99'));
+    const dmError = findCalls('sendMessage').find((c) =>
+      c.params.chat_id === STRANGER.id
+      && !c.params.ephemeral_message_parameters
+      && String(c.params.text || '').includes('Usage: /startgame'),
+    );
+    assert.ok(dmError, 'expected DM fallback for group command error');
+  });
+
+  it('keeps lobby, join, leave, and leaderboard messages public in the group', async () => {
+    const game = await lobby(1);
+    const lobbyMsg = findCalls('sendRichMessage').find((c) =>
+      JSON.stringify(c.params.rich_message).includes('A new game is starting'),
+    );
+    assert.equal(lobbyMsg.params.chat_id, CHAT);
+    assert.equal(lobbyMsg.params.ephemeral_message_parameters, undefined);
+
+    await joinGame({ gameId: game.gameId, user: HOST });
+    const joined = findCalls('sendMessage').find((c) => String(c.params?.text || '').includes('joined.'));
+    assert.equal(joined.params.chat_id, CHAT);
+    assert.equal(joined.params.ephemeral_message_parameters, undefined);
+
+    await fillLobbyUsers(game, [P2, P3]);
+    await dispatchMessage(groupMessage(P2, '/leave'));
+    const left = findCalls('sendMessage').find((c) => String(c.params?.text || '').includes('left the game'));
+    assert.equal(left.params.chat_id, CHAT);
+    assert.equal(left.params.ephemeral_message_parameters, undefined);
+
+    await dispatchMessage(groupMessage(HOST, '/leaderboard'));
+    const emptyBoard = findCalls('sendMessage').find((c) => String(c.params?.text || '').includes('leaderboard'));
+    if (emptyBoard) {
+      assert.equal(emptyBoard.params.ephemeral_message_parameters, undefined);
+    }
+    assert.ok(publicGroupSends().length >= 3);
+  });
+});
+
+describe('/start help button', () => {
+  it('edits the /start message in place instead of sending a new help message', async () => {
+    await dispatchMessage(dm(HOST, '/start'));
+    const before = findCalls('sendRichMessage').length;
+    await handleCallback({
+      id: 'cb-help',
+      from: HOST,
+      data: 'show_help',
+      message: { message_id: 101, chat: { id: HOST.id, type: 'private' } },
+    });
+    assert.equal(findCalls('sendRichMessage').length, before);
+    const edits = findCalls('editMessageText');
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0].params.chat_id, HOST.id);
+    assert.equal(edits[0].params.message_id, 101);
+    const blocks = edits[0].params.rich_message.blocks;
+    assert.ok(JSON.stringify(blocks).includes('Social Deduction Game'));
+    const buttonBlock = blocks.find((b) => b.type === 'buttons');
+    assert.equal(buttonBlock.buttons[0].callback_data, 'show_start');
+    assert.equal(edits[0].params.reply_markup.inline_keyboard.length, 0);
+    assert.equal(findCalls('editEphemeralMessageText').length, 0);
+  });
+
+  it('restores the /start view in place from the Back button', async () => {
+    await dispatchMessage(dm(HOST, '/start'));
+    await handleCallback({
+      id: 'cb-help',
+      from: HOST,
+      data: 'show_help',
+      message: { message_id: 101, chat: { id: HOST.id, type: 'private' } },
+    });
+    await handleCallback({
+      id: 'cb-back',
+      from: HOST,
+      data: 'show_start',
+      message: { message_id: 101, chat: { id: HOST.id, type: 'private' } },
+    });
+    const edits = findCalls('editMessageText');
+    assert.equal(edits.length, 2);
+    const blocks = edits[1].params.rich_message.blocks;
+    const buttonBlock = blocks.find((b) => b.type === 'buttons');
+    assert.equal(buttonBlock.buttons[0].callback_data, 'show_help');
+    assert.equal(buttonBlock.buttons[1].url, 'https://t.me/monarchsama');
+    assert.equal(edits[1].params.reply_markup.inline_keyboard.length, 0);
+    assert.equal(findCalls('sendRichMessage').filter((c) =>
+      (c.params?.rich_message?.blocks || []).some((b) => b.type === 'buttons'),
+    ).length, 1);
+  });
+
+  it('falls back to a new help message only when editing the /start message fails', async () => {
+    await dispatchMessage(dm(HOST, '/start'));
+    failApi('editMessageText', {
+      times: 2,
+      error: new BotApiError('message to edit not found', { code: 400, method: 'editMessageText' }),
+    });
+    await handleCallback({
+      id: 'cb-help-fail',
+      from: HOST,
+      data: 'show_help',
+      message: { message_id: 101, chat: { id: HOST.id, type: 'private' } },
+    });
+    const help = findCalls('sendRichMessage').find((c) =>
+      JSON.stringify(c.params.rich_message).includes('Social Deduction Game'),
+    );
+    assert.ok(help, 'expected fallback help message');
+    assert.equal(help.params.chat_id, HOST.id);
+    const buttonBlock = help.params.rich_message.blocks.find((b) => b.type === 'buttons');
+    assert.equal(buttonBlock.buttons[0].callback_data, 'show_start');
+  });
+
+  it('edits an ephemeral /start help press in place', async () => {
+    await handleCallback({
+      id: 'cb-help-eph',
+      from: HOST,
+      data: 'show_help',
+      message: {
+        message_id: 0,
+        ephemeral_message_id: 55,
+        chat: { id: CHAT, type: 'supergroup' },
+      },
+    });
+    const edits = findCalls('editEphemeralMessageText');
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0].params.chat_id, CHAT);
+    assert.equal(edits[0].params.receiver_user_id, HOST.id);
+    assert.equal(edits[0].params.ephemeral_message_id, 55);
+    assert.ok(JSON.stringify(edits[0].params.rich_message).includes('Social Deduction Game'));
+    assert.equal(findCalls('sendRichMessage').length, 0);
   });
 });
