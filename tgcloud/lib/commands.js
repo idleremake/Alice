@@ -11,6 +11,7 @@ import {
 } from './rich.js';
 import {
   sendHtml, sendRich, sendDm, sendEphemeral, sendEphemeralRich, maybeSendWidget,
+  editRichMessage, editEphemeralRich,
 } from './telegram.js';
 import { canManageGame, isSudo } from './permissions.js';
 import { ensureBotSettings } from './settings.js';
@@ -39,12 +40,12 @@ Everyone gets the same question — except one person who gets a slightly differ
 
 3 players minimum.`;
 
-function helpBlocks() {
-  return [
+function helpBlocks({ back = false } = {}) {
+  const blocks = [
     heading([richEmoji('chat'), ' Alice — Social Deduction Game'], 2),
     paragraph('Everyone gets the same question — except one person who gets a slightly different one. Answers go public. Players vote. The imposter just has to not get caught.'),
     expandableQuote([
-      paragraph('Game starts → players join via the pinned button → questions land in DMs → answers get collected → everything is revealed in the group → voting happens privately in the group via ephemeral messages → results drop → repeat.'),
+      paragraph('Game starts → players join via the pinned button → questions appear privately in the group → answers go in my DM → everything is revealed in the group → voting happens privately in the group via ephemeral messages → results drop → repeat.'),
     ], 'How a round goes'),
     table([
       [cell('Command', { header: true }), cell('Who', { header: true }), cell('What', { header: true })],
@@ -60,6 +61,43 @@ function helpBlocks() {
     ], [richEmoji('index'), ' Commands']),
     paragraph('Extend, forcestart, endgame, and kick are restricted to the host, group admins, and sudo users. 3 players minimum.'),
   ];
+  if (back) {
+    blocks.push(buttons([callbackButton([richEmoji('chat'), ' Back'], 'show_start', 'primary')]));
+  }
+  return blocks;
+}
+
+function startIntroBlocks(user) {
+  return [
+    heading([richEmoji('chat'), ` Hey ${displayName(user)}`], 2),
+    paragraph("I'm Alice — your game host, whether you like it or not."),
+    expandableQuote([
+      paragraph('I run a social deduction game. Everyone gets the same question, except one player who gets a slightly different one. Your job is to figure out who that is before they fool everyone.'),
+    ], 'What is this?'),
+    paragraph('Add me to a group and use /startgame.'),
+    buttons([
+      callbackButton([richEmoji('bookmark'), ' Help & Rules?'], 'show_help', 'primary'),
+      urlButton([richEmoji('alert'), ' Any Issues?'], ISSUES_LINK),
+    ]),
+  ];
+}
+
+function startIntroFallback(user) {
+  const name = escapeHtml(displayName(user));
+  return {
+    fallback_text: `Hey <b>${name}</b>\n\nI'm <b>Alice</b>. Add me to a group and use /startgame.`,
+    fallback_reply_markup: inlineKeyboard([[
+      inlineButton('Help & Rules?', 'show_help', { style: 'primary', icon_custom_emoji_id: iconId('bookmark') }),
+      { text: 'Any Issues?', url: ISSUES_LINK, icon_custom_emoji_id: iconId('alert') },
+    ]]),
+  };
+}
+
+function helpFallbackMarkup({ back = false } = {}) {
+  if (!back) return undefined;
+  return inlineKeyboard([[
+    inlineButton('Back', 'show_start', { style: 'primary', icon_custom_emoji_id: iconId('chat') }),
+  ]]);
 }
 
 /** Leading alert emoji for errors, unless the message already carries its own custom emoji. */
@@ -73,6 +111,24 @@ async function replyError(message, text) {
     return;
   }
   await sendHtml(message.chat.id, withErrorEmoji(text));
+}
+
+/** One-user HTML notice: ephemeral in a group, normal otherwise. */
+async function replyPersonal(message, text, extra = {}) {
+  if (isGroup(message.chat) && message.from) {
+    await sendEphemeral(message.chat.id, message.from.id, text, extra);
+    return;
+  }
+  await sendHtml(message.chat.id, text, extra);
+}
+
+/** One-user rich notice: ephemeral in a group, normal otherwise. */
+async function replyPersonalRich(message, blocks, extra = {}) {
+  if (isGroup(message.chat) && message.from) {
+    await sendEphemeralRich(message.chat.id, message.from.id, blocks, extra);
+    return;
+  }
+  await sendRich(message.chat.id, blocks, extra);
 }
 
 async function requireGroup(message) {
@@ -102,7 +158,7 @@ export async function handleStart(message) {
     if (result.ok) {
       await sendDm(
         message.from.id,
-        `${htmlEmoji('thumbsUp')} You're in — <b>${escapeHtml(result.game.chatName)}</b>.\n\nStay here. Your question comes through DM when the game starts.`,
+        `${htmlEmoji('thumbsUp')} You're in — <b>${escapeHtml(result.game.chatName)}</b>.\n\nStay here. Your question appears privately in the group when the game starts. Answer in this DM.`,
         { message_effect_id: EFFECTS.thumbsUp },
       );
       return;
@@ -125,31 +181,60 @@ export async function handleStart(message) {
     );
   }
 
-  const name = escapeHtml(displayName(message.from));
-  await sendRich(message.chat.id, [
-    heading([richEmoji('chat'), ` Hey ${displayName(message.from)}`], 2),
-    paragraph("I'm Alice — your game host, whether you like it or not."),
-    expandableQuote([
-      paragraph('I run a social deduction game. Everyone gets the same question, except one player who gets a slightly different one. Your job is to figure out who that is before they fool everyone.'),
-    ], 'What is this?'),
-    paragraph('Add me to a group and use /startgame.'),
-    buttons([
-      callbackButton([richEmoji('bookmark'), ' Help & Rules?'], 'show_help', 'primary'),
-      urlButton([richEmoji('alert'), ' Any Issues?'], ISSUES_LINK),
-    ]),
-  ], {
-    fallback_text: `Hey <b>${name}</b>\n\nI'm <b>Alice</b>. Add me to a group and use /startgame.`,
-    fallback_reply_markup: inlineKeyboard([[
-      inlineButton('Help & Rules?', 'show_help', { style: 'primary', icon_custom_emoji_id: iconId('bookmark') }),
-      { text: 'Any Issues?', url: ISSUES_LINK, icon_custom_emoji_id: iconId('alert') },
-    ]]),
+  await sendRich(message.chat.id, startIntroBlocks(message.from), {
+    ...startIntroFallback(message.from),
     message_effect_id: message.chat.type === 'private' ? EFFECTS.party : undefined,
   });
   await maybeSendWidget(message.chat.id, '<p>Alice</p>');
 }
 
 export async function handleHelp(message) {
-  await sendRich(message.chat.id, helpBlocks(), { fallback_text: HELP_FALLBACK });
+  await replyPersonalRich(message, helpBlocks(), { fallback_text: HELP_FALLBACK });
+}
+
+async function editQueryMessage(query, blocks, extra) {
+  const msg = query.message;
+  if (!msg?.chat) return null;
+  if (msg.ephemeral_message_id) {
+    return editEphemeralRich(msg.chat.id, query.from.id, msg.ephemeral_message_id, blocks, extra);
+  }
+  if (msg.message_id) {
+    return editRichMessage(msg.chat.id, msg.message_id, blocks, extra);
+  }
+  return null;
+}
+
+async function sendHelpFallback(query, blocks, extra) {
+  const chat = query.message?.chat;
+  if (chat && isGroup(chat) && query.from) {
+    await sendEphemeralRich(chat.id, query.from.id, blocks, extra);
+    return;
+  }
+  await sendRich(chat?.id || query.from.id, blocks, extra);
+}
+
+export async function showHelpFromCallback(query) {
+  const blocks = helpBlocks({ back: true });
+  const extra = {
+    fallback_text: HELP_FALLBACK,
+    fallback_reply_markup: helpFallbackMarkup({ back: true }),
+  };
+  const edited = await editQueryMessage(query, blocks, extra);
+  if (!edited) await sendHelpFallback(query, blocks, extra);
+}
+
+export async function showStartFromCallback(query) {
+  const blocks = startIntroBlocks(query.from);
+  const extra = startIntroFallback(query.from);
+  const edited = await editQueryMessage(query, blocks, extra);
+  if (!edited) {
+    const chat = query.message?.chat;
+    if (chat && isGroup(chat) && query.from) {
+      await sendEphemeralRich(chat.id, query.from.id, blocks, extra);
+      return;
+    }
+    await sendRich(chat?.id || query.from.id, blocks, extra);
+  }
 }
 
 export async function handleStartGame(message, args) {
@@ -298,11 +383,7 @@ export async function handleMyStatus(message) {
     ]),
   ];
   const fallback = `Game ${game.gameId} · ${game.state} · round ${game.currentRound}/${game.rounds} · ${remaining}s left`;
-  if (isGroup(message.chat)) {
-    await sendEphemeralRich(message.chat.id, message.from.id, blocks, { fallback_text: fallback });
-  } else {
-    await sendRich(message.chat.id, blocks, { fallback_text: fallback });
-  }
+  await replyPersonalRich(message, blocks, { fallback_text: fallback });
 }
 
 export async function handleLeaderboard(message, args) {
@@ -350,7 +431,7 @@ export async function handleAddQuestion(message, argText) {
     imposterQuestion: parts[2],
     createdBy: message.from.id,
   });
-  await sendHtml(message.chat.id, `Saved question #${row.id} in <b>${escapeHtml(row.category)}</b>.`);
+  await replyPersonal(message, `Saved question #${row.id} in <b>${escapeHtml(row.category)}</b>.`);
 }
 
 export async function handleDelQuestion(message, args) {
@@ -364,7 +445,7 @@ export async function handleDelQuestion(message, args) {
     return;
   }
   const row = await disableQuestion(id);
-  await sendHtml(message.chat.id, row ? `Disabled question #${id}.` : `No question #${id}.`);
+  await replyPersonal(message, row ? `Disabled question #${id}.` : `No question #${id}.`);
 }
 
 export async function handleListQuestions(message, args) {
@@ -381,7 +462,7 @@ export async function handleListQuestions(message, args) {
   for (const q of rows.slice(0, 30)) {
     tableRows.push([cell(String(q.id)), cell(q.category), cell(q.question)]);
   }
-  await sendRich(message.chat.id, [
+  await replyPersonalRich(message, [
     heading('Questions', 2),
     table(tableRows, `${rows.length} enabled`),
   ], { fallback_text: `${rows.length} questions` });
@@ -403,10 +484,10 @@ export async function handleAddSudo(message, args) {
     .onConflictDoNothing()
     .run();
   if (existing) {
-    await sendHtml(message.chat.id, `User ${id} is already sudo.`);
+    await replyPersonal(message, `User ${id} is already sudo.`);
     return;
   }
-  await sendHtml(message.chat.id, `Added sudo user ${id}.`);
+  await replyPersonal(message, `Added sudo user ${id}.`);
 }
 
 export async function handleDmText(message) {
@@ -484,4 +565,4 @@ export async function dispatchMessage(message) {
   }
 }
 
-export { helpBlocks, HELP_FALLBACK, getGameById, listActivePlayers };
+export { helpBlocks, HELP_FALLBACK, getGameById, listActivePlayers, startIntroBlocks };

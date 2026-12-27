@@ -13,7 +13,7 @@ import {
   urlButton, callbackButton, inlineKeyboard, inlineButton, footer, divider,
 } from './rich.js';
 import {
-  sendRich, sendHtml, sendDm, sendDmRich, sendEphemeralRich, pinMessage, unpinMessage, reactJoin,
+  sendRich, sendHtml, sendEphemeral, sendEphemeralRich, pinMessage, unpinMessage, reactJoin,
   editJoinMessage, getMe,
 } from './telegram.js';
 import { pickQuestion, pickImposter } from './questions.js';
@@ -338,7 +338,8 @@ export async function endJoin(input) {
     const reachable = [];
     const failed = [];
     for (const p of roster) {
-      const sent = await sendDm(
+      const sent = await sendEphemeral(
+        game.chatId,
         p.userId,
         `Get ready, <b>${escapeHtml(game.chatName)}</b> is starting!`,
         { message_effect_id: EFFECTS.thumbsUp },
@@ -355,7 +356,7 @@ export async function endJoin(input) {
     if (reachable.length < MIN_PLAYERS) {
       const names = failed.map((p) => p.firstName).join(', ');
       const reason = failed.length
-        ? `Game cancelled. Not enough players because I couldn't DM: <b>${escapeHtml(names)}</b>. Start me in private first.`
+        ? `Game cancelled. Not enough players because I couldn't reach: <b>${escapeHtml(names)}</b>.`
         : `Not enough players. Need at least ${MIN_PLAYERS}. Game cancelled.`;
       await casPhase(game.gameId, STATES.JOINING, game.phaseToken, { state: STATES.ENDED });
       await unpinMessage(game.chatId, game.joinMessageId);
@@ -373,7 +374,7 @@ export async function endJoin(input) {
 
     await unpinMessage(game.chatId, game.joinMessageId);
     const boot = failed.length
-      ? `\n\n<i>Booted ${escapeHtml(failed.map((p) => p.firstName).join(', '))} for not starting a DM with me.</i>`
+      ? `\n\n<i>Booted ${escapeHtml(failed.map((p) => p.firstName).join(', '))} because I couldn't reach them.</i>`
       : '';
     await sendHtml(
       game.chatId,
@@ -419,7 +420,7 @@ async function beginRound(gameId) {
 
   await sendHtml(
     game.chatId,
-    `<b>Round ${updated.currentRound} of ${updated.rounds}</b>\n\nQuestions are in your DMs. You have <b>${ANSWER_DURATION} seconds</b> to reply.`,
+    `<b>Round ${updated.currentRound} of ${updated.rounds}</b>\n\nQuestions are private in this group. Open my DM to answer. You have <b>${ANSWER_DURATION} seconds</b>.`,
   );
 
   const delivered = await deliverRoundQuestions(updated, question);
@@ -433,14 +434,27 @@ async function beginRound(gameId) {
   }, { delay: ANSWER_DURATION });
 }
 
-async function sendQuestionDm(player, game, question, isImposter) {
+async function dmAnswerUrl() {
+  const me = await getMe();
+  return `https://t.me/${me.username}`;
+}
+
+async function sendQuestion(player, game, question, isImposter) {
   const q = isImposter ? question.imposterQuestion : question.question;
-  return sendDmRich(player.userId, [
+  const dmUrl = await dmAnswerUrl();
+  return sendEphemeralRich(game.chatId, player.userId, [
     heading([richEmoji('pencil'), ` Round ${game.currentRound}`], 3),
     expandableQuote([paragraph(q)], 'Your question'),
-    paragraph([richEmoji('hourglass'), ' Reply with your answer. Clock\'s ticking.']),
+    paragraph([richEmoji('hourglass'), ' Open my DM to type your answer. Clock\'s ticking.']),
+    buttons([urlButton([richEmoji('chat'), ' Answer in DM'], dmUrl, 'primary')]),
   ], {
-    fallback_text: `<b>Round ${game.currentRound}</b>\n\n<blockquote>${escapeHtml(q)}</blockquote>\nReply with your answer.`,
+    fallback_text: `<b>Round ${game.currentRound}</b>\n\n<blockquote>${escapeHtml(q)}</blockquote>\nOpen my DM to type your answer: ${dmUrl}`,
+    fallback_reply_markup: inlineKeyboard([[{
+      text: 'Answer in DM',
+      url: dmUrl,
+      style: 'primary',
+      icon_custom_emoji_id: iconId('chat'),
+    }]]),
     message_effect_id: EFFECTS.party,
   });
 }
@@ -458,7 +472,7 @@ async function deliverRoundQuestions(game, question) {
   for (let attempt = 0; attempt < 8; attempt++) {
     const failed = [];
     for (const player of roster) {
-      const sent = await sendQuestionDm(player, game, question, player.userId === imposterId);
+      const sent = await sendQuestion(player, game, question, player.userId === imposterId);
       if (!sent) failed.push(player);
     }
     if (!failed.length) return true;
@@ -468,14 +482,14 @@ async function deliverRoundQuestions(game, question) {
     const names = failed.map((p) => p.firstName).join(', ');
     await sendHtml(
       game.chatId,
-      `<i>Dropped ${escapeHtml(names)} because I couldn't DM them their question.</i>`,
+      `<i>Dropped ${escapeHtml(names)} because I couldn't deliver their question.</i>`,
     );
 
     roster = await listActivePlayers(game.gameId);
     if (roster.length < MIN_PLAYERS) {
       await endGame({
         chatId: game.chatId,
-        reason: `Not enough players left after I couldn't DM: <b>${escapeHtml(names)}</b>. Game ended.`,
+        reason: `Not enough players left after I couldn't reach: <b>${escapeHtml(names)}</b>. Game ended.`,
       });
       return false;
     }

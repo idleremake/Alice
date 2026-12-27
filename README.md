@@ -30,7 +30,7 @@
 
 1. Someone runs `/startgame` in a group. Alice posts a pinned join message with a countdown.
 2. Players tap **Join Game** and confirm in Alice's DM. A player can be in only one active game at a time.
-3. When the join window closes (or the host force-starts), Alice DMs each player their question.
+3. When the join window closes (or the host force-starts), Alice sends each player their secret question as a private ephemeral message in the group, with a button that opens her DM. If that ephemeral send fails, she falls back to a private DM.
 4. Players reply in DM. Alice announces each submission. The answer phase ends as soon as every active player has answered, or when the timer runs out.
 5. Answers appear in the group as a rich table. Each player who answered gets a private vote menu in the group via an ephemeral message.
 6. Results drop when everyone has voted or the vote timer ends. A tie goes to the players; the imposter wins a round only when they receive strictly fewer votes than a single most-voted player.
@@ -47,7 +47,7 @@ Owners can invite people with `https://t.me/botinvite/<bot_username>`. Alice gre
 | Command | Who | What |
 | --- | --- | --- |
 | **`/start`** | Anyone | Intro. `/start join_<id>` confirms a lobby join. |
-| **`/help`** | Anyone | Rules and command table. |
+| **`/help`** | Anyone | Rules and command table. Private (ephemeral) in a group. |
 | **`/startgame [1-10]`** | Anyone in a group | Open a lobby. |
 | **`/extend [seconds]`** | Host, group admins, sudo | **Add** time to the current join deadline (default +20s, max 120s). Never resets the clock. |
 | **`/forcestart`** | Host, group admins, sudo | Close joining and start now. |
@@ -58,10 +58,10 @@ Owners can invite people with `https://t.me/botinvite/<bot_username>`. Alice gre
 | **`/leaderboard`** | Anyone | Group scores. `/leaderboard global` for worldwide scores. |
 | **`/addquestion`** | Sudo | `/addquestion category \| crew question \| imposter question` |
 | **`/delquestion <id>`** | Sudo | Disable a question. |
-| **`/listquestions [category]`** | Sudo | List enabled questions. |
+| **`/listquestions [category]`** | Sudo | List enabled questions. Private (ephemeral) in a group. |
 | **`/addsudo <user_id>`** | Sudo | Grant sudo. Bootstrap IDs also live in `tgcloud/lib/config.js`. |
 
-Alice needs **Send Messages** and **Pin Messages** in the group. Players must open a DM with Alice before the game starts, or they are dropped at lock-in.
+Alice needs **Send Messages** and **Pin Messages** in the group. Personal notices, errors, `/help`, and `/listquestions` in a group are ephemeral, with automatic DM fallback if the ephemeral send fails. Players should still open a DM with Alice so they can submit answers.
 
 ### Deploy on Telegram Serverless
 

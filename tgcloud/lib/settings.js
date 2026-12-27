@@ -3,7 +3,8 @@ import { kv } from 'sdk';
 
 /**
  * Apply bot-wide settings once per deploy generation.
- * Privacy mode stays on: answers happen in DM; votes happen privately in the group via ephemeral messages.
+ * Privacy mode stays on: answers happen in DM; questions, votes, and personal notices
+ * happen privately in the group via ephemeral messages.
  */
 export async function applyBotSettings() {
   await api.setMySettings({
@@ -16,7 +17,7 @@ export async function applyBotSettings() {
   await api.setMyCommands({
     commands: [
       { command: 'start', description: 'Meet Alice' },
-      { command: 'help', description: 'Rules and commands' },
+      { command: 'help', description: 'Rules and commands', is_ephemeral: true },
       { command: 'startgame', description: 'Open a join lobby in this group' },
       { command: 'extend', description: 'Add time to the join window' },
       { command: 'forcestart', description: 'Close joining and start now' },
@@ -25,9 +26,9 @@ export async function applyBotSettings() {
       { command: 'kick', description: 'Remove a player from the game' },
       { command: 'mystatus', description: 'Your private game status', is_ephemeral: true },
       { command: 'leaderboard', description: 'Group or global scores' },
-      { command: 'addquestion', description: 'Sudo: add a custom question' },
-      { command: 'delquestion', description: 'Sudo: disable a question' },
-      { command: 'listquestions', description: 'Sudo: list questions' },
+      { command: 'addquestion', description: 'Sudo: add a custom question', is_ephemeral: true },
+      { command: 'delquestion', description: 'Sudo: disable a question', is_ephemeral: true },
+      { command: 'listquestions', description: 'Sudo: list questions', is_ephemeral: true },
     ],
   });
 

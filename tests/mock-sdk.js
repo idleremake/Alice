@@ -115,6 +115,7 @@ const dmSendCount = new Map();
 const apiFailures = new Map();
 let failEphemeralRich = false;
 let failEphemeralSend = false;
+const ephemeralBlockedUsers = new Set();
 
 function registerTable(t) {
   if (!tables.has(t.name)) {
@@ -368,6 +369,13 @@ export const api = new Proxy({}, {
       if (method === 'sendMessage' && failEphemeralSend && params.ephemeral_message_parameters) {
         throw new BotApiError('ephemeral sendMessage unavailable', { code: 400, method });
       }
+      if (
+        (method === 'sendMessage' || method === 'sendRichMessage')
+        && params.ephemeral_message_parameters
+        && ephemeralBlockedUsers.has(params.ephemeral_message_parameters.receiver_user_id)
+      ) {
+        throw new BotApiError('ephemeral delivery failed for user', { code: 400, method });
+      }
       if (method === 'sendMessage' || method === 'sendRichMessage') {
         if (method === 'sendMessage') {
           dmSendCount.set(params.chat_id, (dmSendCount.get(params.chat_id) || 0) + 1);
@@ -456,6 +464,7 @@ export function resetMock() {
   apiFailures.clear();
   failEphemeralRich = false;
   failEphemeralSend = false;
+  ephemeralBlockedUsers.clear();
   messageSeq = 100;
 }
 
@@ -474,6 +483,7 @@ export function failApi(method, { times = 1, error } = {}) {
 }
 export function failEphemeralRichMessages() { failEphemeralRich = true; }
 export function failEphemeralHtmlMessages() { failEphemeralSend = true; }
+export function failEphemeralFor(userId) { ephemeralBlockedUsers.add(userId); }
 export function findCalls(method) { return apiCalls.filter((c) => c.method === method); }
 
 export { BotApiError, TaskError };

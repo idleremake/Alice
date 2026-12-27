@@ -1,7 +1,6 @@
 import { api } from 'sdk';
 import { castVote } from '../lib/engine.js';
-import { sendRich } from '../lib/telegram.js';
-import { helpBlocks, HELP_FALLBACK } from '../lib/commands.js';
+import { showHelpFromCallback, showStartFromCallback } from '../lib/commands.js';
 import { htmlEmoji } from '../lib/emoji.js';
 
 export default async function (query) {
@@ -9,8 +8,13 @@ export default async function (query) {
 
   if (data === 'show_help') {
     await api.answerCallbackQuery({ callback_query_id: query.id });
-    const chatId = query.message?.chat?.id || query.from.id;
-    await sendRich(chatId, helpBlocks(), { fallback_text: HELP_FALLBACK });
+    await showHelpFromCallback(query);
+    return;
+  }
+
+  if (data === 'show_start') {
+    await api.answerCallbackQuery({ callback_query_id: query.id });
+    await showStartFromCallback(query);
     return;
   }
 
