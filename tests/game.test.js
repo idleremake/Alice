@@ -1463,7 +1463,95 @@ describe('/start help button', () => {
     assert.equal(edits[0].params.chat_id, CHAT);
     assert.equal(edits[0].params.receiver_user_id, HOST.id);
     assert.equal(edits[0].params.ephemeral_message_id, 55);
-    assert.ok(JSON.stringify(edits[0].params.rich_message).includes('Social Deduction Game'));
+    assert.equal(edits[0].params.rich_message, undefined);
+    assert.equal(edits[0].params.parse_mode, 'HTML');
+    assert.ok(String(edits[0].params.text || '').includes('Social Deduction Game'));
+    assert.ok(String(edits[0].params.text || '').includes(htmlEmoji('chat')));
+    assert.ok(String(edits[0].params.text || '').includes(htmlEmoji('index')));
+    assert.equal(edits[0].params.reply_markup.inline_keyboard[0][0].callback_data, 'show_start');
     assert.equal(findCalls('sendRichMessage').length, 0);
+  });
+
+  it('keeps AdaptivePixelEmoji on group Help and Back by editing with HTML tg-emoji', async () => {
+    await dispatchMessage(groupMessage(HOST, '/start'));
+    await handleCallback({
+      id: 'cb-help-group',
+      from: HOST,
+      data: 'show_help',
+      message: { message_id: 101, chat: { id: CHAT, type: 'supergroup' } },
+    });
+    const helpEdit = findCalls('editMessageText').at(-1);
+    assert.ok(helpEdit, 'expected in-place group help edit');
+    assert.equal(helpEdit.params.chat_id, CHAT);
+    assert.equal(helpEdit.params.rich_message, undefined);
+    assert.equal(helpEdit.params.parse_mode, 'HTML');
+    assert.ok(helpEdit.params.text.includes(htmlEmoji('chat')));
+    assert.ok(helpEdit.params.text.includes(htmlEmoji('index')));
+    assert.equal(helpEdit.params.text.includes('💬 Alice'), false);
+    assert.equal(helpEdit.params.reply_markup.inline_keyboard[0][0].callback_data, 'show_start');
+    assert.equal(helpEdit.params.reply_markup.inline_keyboard[0][0].icon_custom_emoji_id, iconId('chat'));
+
+    await handleCallback({
+      id: 'cb-back-group',
+      from: HOST,
+      data: 'show_start',
+      message: { message_id: 101, chat: { id: CHAT, type: 'supergroup' } },
+    });
+    const startEdit = findCalls('editMessageText').at(-1);
+    assert.equal(startEdit.params.rich_message, undefined);
+    assert.equal(startEdit.params.parse_mode, 'HTML');
+    assert.ok(startEdit.params.text.includes(htmlEmoji('chat')));
+    assert.ok(startEdit.params.text.includes("I'm <b>Alice</b>"));
+    assert.equal(startEdit.params.reply_markup.inline_keyboard[0][0].callback_data, 'show_help');
+    assert.equal(startEdit.params.reply_markup.inline_keyboard[0][0].icon_custom_emoji_id, iconId('bookmark'));
+    assert.equal(startEdit.params.reply_markup.inline_keyboard[0][1].icon_custom_emoji_id, iconId('alert'));
+  });
+
+  it('keeps AdaptivePixelEmoji on ephemeral group Help and Back edits', async () => {
+    const message = {
+      message_id: 0,
+      ephemeral_message_id: 77,
+      chat: { id: CHAT, type: 'supergroup' },
+    };
+    await handleCallback({
+      id: 'cb-help-eph-emoji',
+      from: HOST,
+      data: 'show_help',
+      message,
+    });
+    await handleCallback({
+      id: 'cb-back-eph-emoji',
+      from: HOST,
+      data: 'show_start',
+      message,
+    });
+    const edits = findCalls('editEphemeralMessageText');
+    assert.equal(edits.length, 2);
+    for (const edit of edits) {
+      assert.equal(edit.params.rich_message, undefined);
+      assert.equal(edit.params.parse_mode, 'HTML');
+      assert.ok(edit.params.text.includes('<tg-emoji emoji-id="'));
+    }
+    assert.ok(edits[0].params.text.includes(htmlEmoji('chat')));
+    assert.ok(edits[0].params.text.includes(htmlEmoji('index')));
+    assert.equal(edits[0].params.reply_markup.inline_keyboard[0][0].callback_data, 'show_start');
+    assert.ok(edits[1].params.text.includes(htmlEmoji('chat')));
+    assert.equal(edits[1].params.reply_markup.inline_keyboard[0][0].callback_data, 'show_help');
+  });
+
+  it('still edits DM Help with rich custom_emoji nodes', async () => {
+    await dispatchMessage(dm(HOST, '/start'));
+    await handleCallback({
+      id: 'cb-help-dm-emoji',
+      from: HOST,
+      data: 'show_help',
+      message: { message_id: 101, chat: { id: HOST.id, type: 'private' } },
+    });
+    const edit = findCalls('editMessageText').at(-1);
+    assert.ok(edit.params.rich_message);
+    const blob = JSON.stringify(edit.params.rich_message);
+    assert.ok(blob.includes(iconId('chat')));
+    assert.ok(blob.includes(iconId('index')));
+    assert.equal(edit.params.text, undefined);
   });
 });
