@@ -11,7 +11,7 @@ import {
 } from './rich.js';
 import {
   sendHtml, sendRich, sendDm, sendEphemeral, sendEphemeralRich, maybeSendWidget,
-  editRichMessage, editEphemeralRich,
+  editRichMessage, editEphemeralRich, editHtmlText, editEphemeralHtml,
 } from './telegram.js';
 import { canManageGame, isSudo } from './permissions.js';
 import { ensureBotSettings } from './settings.js';
@@ -24,21 +24,29 @@ import {
 import { clock } from './clock.js';
 import { richEmoji, htmlEmoji, iconId } from './emoji.js';
 
-const HELP_FALLBACK = `<b>Alice — Social Deduction Game</b>
+function helpHtml() {
+  return `${htmlEmoji('chat')} <b>Alice — Social Deduction Game</b>
 
-Everyone gets the same question — except one person who gets a slightly different one. Answers go public. Players vote.
+Everyone gets the same question — except one person who gets a slightly different one. Answers go public. Players vote. The imposter just has to not get caught.
 
-<b>Commands</b>
-/startgame [rounds] — start a game, default 3
-/extend [seconds] — add time to the join window
-/forcestart — skip the wait
-/endgame — end the current game
-/leave — leave the game
-/kick — remove a player
-/mystatus — private status
-/leaderboard [global] — scores
+<b>How a round goes</b>
+Game starts → players join via the pinned button → questions appear privately in the group → answers go in my DM → everything is revealed in the group → voting happens privately in the group via ephemeral messages → results drop → repeat.
 
-3 players minimum.`;
+${htmlEmoji('index')} <b>Commands</b>
+/startgame [1-10] — open a lobby
+/extend [seconds] — add time to joining
+/forcestart — start immediately
+/endgame — stop the game and unpin
+/leave — leave the current game
+/kick — reply or /kick user_id
+/mystatus — private status in the group
+/leaderboard — group scores; add global
+/addquestion — category | crew | imposter
+
+Extend, forcestart, endgame, and kick are restricted to the host, group admins, and sudo users. 3 players minimum.`;
+}
+
+const HELP_FALLBACK = helpHtml();
 
 function helpBlocks({ back = false } = {}) {
   const blocks = [
@@ -82,10 +90,21 @@ function startIntroBlocks(user) {
   ];
 }
 
-function startIntroFallback(user) {
+function startIntroHtml(user) {
   const name = escapeHtml(displayName(user));
+  return `${htmlEmoji('chat')} <b>Hey ${name}</b>
+
+I'm <b>Alice</b> — your game host, whether you like it or not.
+
+<b>What is this?</b>
+I run a social deduction game. Everyone gets the same question, except one player who gets a slightly different one. Your job is to figure out who that is before they fool everyone.
+
+Add me to a group and use /startgame.`;
+}
+
+function startIntroFallback(user) {
   return {
-    fallback_text: `Hey <b>${name}</b>\n\nI'm <b>Alice</b>. Add me to a group and use /startgame.`,
+    fallback_text: startIntroHtml(user),
     fallback_reply_markup: inlineKeyboard([[
       inlineButton('Help & Rules?', 'show_help', { style: 'primary', icon_custom_emoji_id: iconId('bookmark') }),
       { text: 'Any Issues?', url: ISSUES_LINK, icon_custom_emoji_id: iconId('alert') },
@@ -195,6 +214,26 @@ export async function handleHelp(message) {
 async function editQueryMessage(query, blocks, extra) {
   const msg = query.message;
   if (!msg?.chat) return null;
+  // Group rich edits report success but replace AdaptivePixelEmoji with Unicode.
+  // HTML edits with <tg-emoji> keep the custom emoji in groups and supergroups.
+  if (isGroup(msg.chat)) {
+    const markup = extra.fallback_reply_markup || extra.reply_markup;
+    if (msg.ephemeral_message_id) {
+      return editEphemeralHtml(
+        msg.chat.id,
+        query.from.id,
+        msg.ephemeral_message_id,
+        extra.fallback_text || 'Alice',
+        { reply_markup: markup },
+      );
+    }
+    if (msg.message_id) {
+      return editHtmlText(msg.chat.id, msg.message_id, extra.fallback_text || 'Alice', {
+        reply_markup: markup,
+      });
+    }
+    return null;
+  }
   if (msg.ephemeral_message_id) {
     return editEphemeralRich(msg.chat.id, query.from.id, msg.ephemeral_message_id, blocks, extra);
   }
@@ -216,7 +255,7 @@ async function sendHelpFallback(query, blocks, extra) {
 export async function showHelpFromCallback(query) {
   const blocks = helpBlocks({ back: true });
   const extra = {
-    fallback_text: HELP_FALLBACK,
+    fallback_text: helpHtml(),
     fallback_reply_markup: helpFallbackMarkup({ back: true }),
   };
   const edited = await editQueryMessage(query, blocks, extra);

@@ -153,6 +153,35 @@ async function editHtmlMessage(params, extra = {}) {
   }
 }
 
+/**
+ * Edit a chat message in place with HTML. Used for group Help/Back because
+ * editMessageText/editEphemeralMessageText with rich_message silently replace
+ * custom emoji with Unicode fallbacks in groups and supergroups.
+ */
+export async function editHtmlText(chatId, messageId, text, extra = {}) {
+  return editHtmlMessage({ chat_id: chatId, message_id: messageId }, {
+    fallback_text: text,
+    fallback_reply_markup: extra.reply_markup || extra.fallback_reply_markup,
+    reply_markup: extra.reply_markup,
+  });
+}
+
+export async function editEphemeralHtml(chatId, userId, ephemeralMessageId, text, extra = {}) {
+  try {
+    return await api.editEphemeralMessageText({
+      chat_id: chatId,
+      receiver_user_id: userId,
+      ephemeral_message_id: ephemeralMessageId,
+      text,
+      parse_mode: 'HTML',
+      reply_markup: extra.reply_markup || extra.fallback_reply_markup || EMPTY_KEYBOARD,
+    });
+  } catch (err) {
+    if (err instanceof BotApiError) return null;
+    throw err;
+  }
+}
+
 /** Edit a chat message in place with rich content, then HTML. Returns null if both fail. */
 export async function editRichMessage(chatId, messageId, blocks, extra = {}) {
   try {
@@ -185,17 +214,13 @@ export async function editEphemeralRich(chatId, userId, ephemeralMessageId, bloc
   } catch (err) {
     if (!(err instanceof BotApiError)) throw err;
     console.warn('editEphemeralMessageText rich failed, falling back to HTML', err.description);
-    try {
-      return await api.editEphemeralMessageText({
-        ...target,
-        text: extra.fallback_text || 'Alice',
-        parse_mode: 'HTML',
-        reply_markup: extra.fallback_reply_markup || extra.reply_markup || EMPTY_KEYBOARD,
-      });
-    } catch (htmlErr) {
-      if (htmlErr instanceof BotApiError) return null;
-      throw htmlErr;
-    }
+    return editEphemeralHtml(
+      chatId,
+      userId,
+      ephemeralMessageId,
+      extra.fallback_text || 'Alice',
+      extra,
+    );
   }
 }
 
